@@ -3,6 +3,10 @@ ext {
     compileSdkVersion = 35
     targetSdkVersion = 35
     kotlinVersion = '2.0.21'
+    kspVersion = '2.0.21-1.0.28'
+    roomVersion = '2.6.1'
+    sqlcipherVersion = '4.6.1'
+    sqliteKtxVersion = '2.4.0'
     androidxActivityVersion = '1.9.2'
     androidxAppCompatVersion = '1.7.0'
     androidxCoordinatorLayoutVersion = '1.2.0'
