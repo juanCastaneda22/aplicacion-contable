@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+npm-debug.log*
+
+# Build outputs
+www/
+dist/
+out-tsc/
+.angular/
+coverage/
+
+# Android local and build artifacts
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/captures/
+android/.idea/
+*.iml
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Environment and secrets
+.env
+.env.*
+*.local
+
+# IDE / OS
+.vscode/
+.DS_Store
+Thumbs.db
