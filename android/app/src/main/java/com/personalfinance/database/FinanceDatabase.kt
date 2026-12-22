@@ -131,6 +131,25 @@ abstract class FinanceDatabase : RoomDatabase() {
                         arrayOf(meta.first, meta.second, meta.third, color, now, now),
                     )
                 }
+
+                // Default classification rules (PLAN_DESARROLLO.md Fase 3.4)
+                val defaultRules = listOf(
+                    arrayOf("rule-netflix", "Netflix", "CONTAINS", "exp-suscripciones", 100, 1, now, now),
+                    arrayOf("rule-spotify", "Spotify", "CONTAINS", "exp-suscripciones", 100, 1, now, now),
+                    arrayOf("rule-d1", "D1", "CONTAINS", "exp-alimentacion", 90, 1, now, now),
+                    arrayOf("rule-ara", "Ara", "CONTAINS", "exp-alimentacion", 90, 1, now, now),
+                    arrayOf("rule-uber", "Uber", "CONTAINS", "exp-transporte", 90, 1, now, now),
+                    arrayOf("rule-gasolina", "Gasolina", "CONTAINS", "exp-transporte", 80, 1, now, now),
+                    arrayOf("rule-nomina", "Nómina", "CONTAINS", "inc-salario", 90, 1, now, now),
+                    arrayOf("rule-rendimientos", "Rendimientos", "CONTAINS", "inc-rendimientos", 90, 1, now, now),
+                    arrayOf("rule-farmacia", "Farmacia", "CONTAINS", "exp-salud", 80, 1, now, now),
+                )
+                defaultRules.forEach { args ->
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO classification_rules (id, pattern, match_type, category_id, priority, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        args,
+                    )
+                }
             }
         }
     }
