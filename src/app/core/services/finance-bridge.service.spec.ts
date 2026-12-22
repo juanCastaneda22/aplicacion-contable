@@ -31,7 +31,7 @@ describe('FinanceBridgeService', () => {
       return integrationResponse;
     });
     vi.spyOn(mockBridge, 'addListener').mockImplementation(async (_event, listener) => {
-      transactionsChangedCb = listener;
+      transactionsChangedCb = () => listener({});
       return { remove: async () => {} };
     });
 
