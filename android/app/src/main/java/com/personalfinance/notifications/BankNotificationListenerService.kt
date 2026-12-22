@@ -8,6 +8,13 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.personalfinance.bridge.FinanceBridgePlugin
+import com.personalfinance.database.FinanceDatabase
+import com.personalfinance.integrations.BankParserRegistry
+import com.personalfinance.integrations.ParserResult
+import com.personalfinance.integrations.cajasocial.CajaSocialParser
+import com.personalfinance.integrations.nequi.NequiParser
+import com.personalfinance.integrations.nu.NuParser
+import com.personalfinance.repositories.AutomationRepository
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -28,16 +35,34 @@ class BankNotificationListenerService : NotificationListenerService() {
         super.onCreate()
         val registry = AuthorizedBankRegistry.createDefault(applicationContext)
         val filter = NotificationFilter(registry)
+        val parserRegistry = BankParserRegistry(
+            listOf(NequiParser(), NuParser(), CajaSocialParser()),
+        )
+        val automationRepo = AutomationRepository(FinanceDatabase.getInstance(applicationContext))
+
         processor = NotificationProcessor(
             filter = filter,
-            intakeHandler = NotificationIntakeHandler { bankCode, _ ->
-                // Fase 1: bank parsers are pending real anonymized samples (docs/bank-integrations.md).
-                // Unknown/unparsed notifications never alter balances.
-                NotificationIntakeResult(
-                    outcome = ProcessingOutcome.PENDING_REVIEW,
-                    bankCode = bankCode,
-                    altersBalance = false,
-                )
+            intakeHandler = NotificationIntakeHandler { bankCode, raw ->
+                when (val parsed = parserRegistry.parseForBank(bankCode, raw)) {
+                    is ParserResult.Parsed -> {
+                        val outcome = automationRepo.ingestNotificationMovement(parsed.movement)
+                        NotificationIntakeResult(
+                            outcome = outcome,
+                            bankCode = bankCode,
+                            altersBalance = outcome == ProcessingOutcome.PROCESSED,
+                        )
+                    }
+                    is ParserResult.PendingReview -> NotificationIntakeResult(
+                        outcome = ProcessingOutcome.PENDING_REVIEW,
+                        bankCode = bankCode,
+                        altersBalance = false,
+                    )
+                    is ParserResult.Ignored -> NotificationIntakeResult(
+                        outcome = ProcessingOutcome.IGNORED,
+                        bankCode = bankCode,
+                        altersBalance = false,
+                    )
+                }
             },
             logger = SafeEventLogger { decision, outcome ->
                 // Sanitized metadata only: no financial payload logged.
