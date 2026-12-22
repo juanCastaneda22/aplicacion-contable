@@ -140,8 +140,8 @@ class FinanceBridgePlugin : Plugin() {
                 bankCode = call.getString("bankCode"),
                 name = call.getString("name"),
                 type = call.getString("type")?.let { AccountType.valueOf(it.uppercase()) },
-                initialBalanceMinor = call.getLong("initialBalanceMinor"),
-                cutoffDate = call.getLong("cutoffDate"),
+                initialBalanceMinor = call.optionalLong("initialBalanceMinor"),
+                cutoffDate = call.optionalLong("cutoffDate"),
                 archived = call.getBoolean("archived"),
             )
             repository.updateAccount(input).toJsObject()
@@ -202,8 +202,8 @@ class FinanceBridgePlugin : Plugin() {
                 categoryId = call.getString("categoryId"),
                 type = call.getString("type")?.let { TransactionType.valueOf(it.uppercase()) },
                 status = call.getString("status")?.let { TransactionStatus.valueOf(it.uppercase()) },
-                fromUtcMillis = call.getLong("fromUtcMillis"),
-                toUtcMillis = call.getLong("toUtcMillis"),
+                fromUtcMillis = call.optionalLong("fromUtcMillis"),
+                toUtcMillis = call.optionalLong("toUtcMillis"),
                 search = call.getString("search"),
                 includeArchivedAccounts = call.getBoolean("includeArchivedAccounts", false) ?: false,
             )
@@ -246,9 +246,9 @@ class FinanceBridgePlugin : Plugin() {
                 type = call.getString("type")?.let { TransactionType.valueOf(it.uppercase()) },
                 description = call.getString("description"),
                 status = call.getString("status")?.let { TransactionStatus.valueOf(it.uppercase()) },
-                amountMinor = call.getLong("amountMinor"),
+                amountMinor = call.optionalLong("amountMinor"),
                 reference = call.getString("reference"),
-                transactionAt = call.getLong("transactionAt"),
+                transactionAt = call.optionalLong("transactionAt"),
             )
             repository.updateTransaction(input).toJsObject()
         }
@@ -479,8 +479,8 @@ class FinanceBridgePlugin : Plugin() {
     fun getDashboard(call: PluginCall) {
         runDb(call) {
             val query = DashboardQuery(
-                fromUtcMillis = call.getLong("fromUtcMillis"),
-                toUtcMillis = call.getLong("toUtcMillis"),
+                fromUtcMillis = call.optionalLong("fromUtcMillis"),
+                toUtcMillis = call.optionalLong("toUtcMillis"),
             )
             val data = repository.getDashboard(query)
             val accountsArr = JSArray()
@@ -567,8 +567,18 @@ class FinanceBridgePlugin : Plugin() {
         getString(key)?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("$key is required")
 
+    private fun PluginCall.optionalLong(key: String): Long? {
+        val raw = data.opt(key) ?: return null
+        if (raw === org.json.JSONObject.NULL) return null
+        return when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull()
+            else -> null
+        }
+    }
+
     private fun PluginCall.requireLong(key: String): Long =
-        getLong(key) ?: throw IllegalArgumentException("$key is required")
+        optionalLong(key) ?: throw IllegalArgumentException("$key is required")
 
     private fun AccountRecord.toJsObject(): JSObject =
         JSObject()
