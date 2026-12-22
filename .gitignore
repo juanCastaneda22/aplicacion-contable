@@ -11,6 +11,7 @@ coverage/
 
 # Android local and build artifacts
 android/local.properties
+android/keystore.properties
 android/.gradle/
 android/build/
 android/app/build/

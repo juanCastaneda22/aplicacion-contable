@@ -184,3 +184,95 @@ export interface DashboardSummary {
   monthlyComparison: MonthlyComparisonPoint[];
   expensesByCategory: CategoryExpenseBreakdown[];
 }
+
+export type RuleMatchType = 'EXACT' | 'CONTAINS' | 'REGEX';
+
+export interface ClassificationRule {
+  id: string;
+  pattern: string;
+  matchType: RuleMatchType;
+  categoryId: string;
+  priority: number;
+  enabled: boolean;
+}
+
+export interface CreateClassificationRule {
+  pattern: string;
+  matchType?: RuleMatchType;
+  categoryId: string;
+  priority?: number;
+}
+
+export interface SuggestedTransfer {
+  id: string;
+  debitTransactionId: string;
+  creditTransactionId: string;
+  debitAccountId: string;
+  creditAccountId: string;
+  debitAccountName: string;
+  creditAccountName: string;
+  amountMinor: number;
+  transactionAt: number;
+  isCreditCardPayment: boolean;
+  confidence: 'HIGH' | 'SUGGESTED';
+  status: 'SUGGESTED' | 'CONFIRMED' | 'REJECTED';
+}
+
+export type StatementFormat = 'CSV' | 'PDF_NEQUI' | 'PDF_NU' | 'PDF_CAJA_SOCIAL' | 'XLSX';
+
+export interface StatementImportInput {
+  accountId: string;
+  fileName: string;
+  format: StatementFormat;
+  contentBase64: string;
+}
+
+export interface StatementImportPreview {
+  fileName: string;
+  format: StatementFormat;
+  fileHashSha256: string;
+  alreadyImported: boolean;
+  supported: boolean;
+  errorMessage: string | null;
+  totalFound: number;
+  newCount: number;
+  duplicateCount: number;
+  pendingCount: number;
+  newIncomeMinor: number;
+  newExpenseMinor: number;
+}
+
+export interface ImportHistoryRecord {
+  id: string;
+  accountId: string;
+  fileName: string;
+  fileFormat: string;
+  fileHashSha256: string;
+  status: string;
+  importedCount: number;
+  createdAt: number;
+}
+
+export interface ReconciliationPreview {
+  accountId: string;
+  accountName: string;
+  realBalanceMinor: number;
+  calculatedBalanceMinor: number;
+  differenceMinor: number;
+  pendingTransactionsCount: number;
+  suggestedAdjustmentDirection: TransactionDirection | null;
+  suggestedAdjustmentAmountMinor: number;
+}
+
+export interface ReconciliationRecord {
+  id: string;
+  accountId: string;
+  accountName: string | null;
+  reconciledAt: number;
+  realBalanceMinor: number;
+  calculatedBalanceMinor: number;
+  differenceMinor: number;
+  adjustmentTransactionId: string | null;
+  notes: string | null;
+  createdAt: number;
+}

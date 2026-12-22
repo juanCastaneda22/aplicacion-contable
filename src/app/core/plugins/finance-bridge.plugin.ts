@@ -5,14 +5,22 @@ import {
   Category,
   CategoryExpenseBreakdown,
   CategoryType,
+  ClassificationRule,
   CreateAccount,
   CreateCategory,
+  CreateClassificationRule,
   CreateTransaction,
   DashboardFilters,
   DashboardSummary,
+  ImportHistoryRecord,
   IntegrationStatus,
   MonthlyComparisonPoint,
   NotificationAccessStatus,
+  ReconciliationPreview,
+  ReconciliationRecord,
+  StatementImportInput,
+  StatementImportPreview,
+  SuggestedTransfer,
   Transaction,
   TransactionFilters,
   UpdateAccount,
@@ -41,6 +49,26 @@ export interface FinanceBridgePlugin {
   voidTransaction(options: { id: string }): Promise<Transaction>;
 
   getDashboard(filters: DashboardFilters): Promise<DashboardSummary>;
+
+  getClassificationRules(): Promise<{ rules: ClassificationRule[] }>;
+  createClassificationRule(input: CreateClassificationRule): Promise<ClassificationRule>;
+
+  getSuggestedTransfers(): Promise<{ transfers: SuggestedTransfer[] }>;
+  confirmTransfer(options: { id: string }): Promise<{ ok: boolean }>;
+  dismissTransfer(options: { id: string }): Promise<{ ok: boolean }>;
+
+  previewStatementImport(input: StatementImportInput): Promise<StatementImportPreview>;
+  confirmStatementImport(input: StatementImportInput): Promise<ImportHistoryRecord>;
+  getImportHistory(): Promise<{ imports: ImportHistoryRecord[] }>;
+
+  previewReconciliation(input: { accountId: string; realBalanceMinor: number }): Promise<ReconciliationPreview>;
+  confirmReconciliation(input: {
+    accountId: string;
+    realBalanceMinor: number;
+    applyAdjustment: boolean;
+    notes?: string;
+  }): Promise<ReconciliationRecord>;
+  getReconciliations(options?: { accountId?: string }): Promise<{ reconciliations: ReconciliationRecord[] }>;
 
   addListener(
     eventName: 'transactionsChanged',
@@ -82,6 +110,14 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
   private accounts: Account[] = [];
   private categories: Category[] = DEFAULT_CATEGORIES.map((c) => ({ ...c }));
   private transactions: Transaction[] = [];
+  private rules: ClassificationRule[] = [
+    { id: 'rule-netflix', pattern: 'Netflix', matchType: 'CONTAINS', categoryId: 'exp-suscripciones', priority: 100, enabled: true },
+    { id: 'rule-d1', pattern: 'D1', matchType: 'CONTAINS', categoryId: 'exp-alimentacion', priority: 90, enabled: true },
+    { id: 'rule-uber', pattern: 'Uber', matchType: 'CONTAINS', categoryId: 'exp-transporte', priority: 90, enabled: true },
+  ];
+  private transfers: SuggestedTransfer[] = [];
+  private importHistory: ImportHistoryRecord[] = [];
+  private reconciliations: ReconciliationRecord[] = [];
 
   async getNotificationAccessStatus(): Promise<NotificationAccessStatus> {
     return { granted: false, connected: false };
@@ -367,6 +403,161 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
       accounts: activeAccounts,
       monthlyComparison,
       expensesByCategory,
+    };
+  }
+
+  async getClassificationRules(): Promise<{ rules: ClassificationRule[] }> {
+    return { rules: [...this.rules].sort((a, b) => b.priority - a.priority) };
+  }
+
+  async createClassificationRule(input: CreateClassificationRule): Promise<ClassificationRule> {
+    const rule: ClassificationRule = {
+      id: makeId(),
+      pattern: input.pattern.trim(),
+      matchType: input.matchType ?? 'CONTAINS',
+      categoryId: input.categoryId,
+      priority: input.priority ?? 95,
+      enabled: true,
+    };
+    this.rules.push(rule);
+    return rule;
+  }
+
+  async getSuggestedTransfers(): Promise<{ transfers: SuggestedTransfer[] }> {
+    return { transfers: [...this.transfers] };
+  }
+
+  async confirmTransfer(options: { id: string }): Promise<{ ok: boolean }> {
+    const t = this.transfers.find((x) => x.id === options.id);
+    if (t) t.status = 'CONFIRMED';
+    this.notifyListeners('transactionsChanged', {});
+    return { ok: true };
+  }
+
+  async dismissTransfer(options: { id: string }): Promise<{ ok: boolean }> {
+    const t = this.transfers.find((x) => x.id === options.id);
+    if (t) t.status = 'REJECTED';
+    this.notifyListeners('transactionsChanged', {});
+    return { ok: true };
+  }
+
+  async previewStatementImport(input: StatementImportInput): Promise<StatementImportPreview> {
+    if (input.format !== 'CSV') {
+      return {
+        fileName: input.fileName,
+        format: input.format,
+        fileHashSha256: 'web-preview',
+        alreadyImported: false,
+        supported: false,
+        errorMessage: `El formato ${input.format} requiere un extracto real anonimizado para validar su estructura. Usa la plantilla CSV mientras tanto.`,
+        totalFound: 0,
+        newCount: 0,
+        duplicateCount: 0,
+        pendingCount: 0,
+        newIncomeMinor: 0,
+        newExpenseMinor: 0,
+      };
+    }
+    const text = atob(input.contentBase64).replace(/^\uFEFF/, '');
+    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    const dataRows = lines.slice(1);
+    return {
+      fileName: input.fileName,
+      format: input.format,
+      fileHashSha256: `web-${input.contentBase64.length}`,
+      alreadyImported: this.importHistory.some((h) => h.fileName === input.fileName),
+      supported: lines.length > 0,
+      errorMessage: null,
+      totalFound: dataRows.length,
+      newCount: dataRows.length,
+      duplicateCount: 0,
+      pendingCount: 0,
+      newIncomeMinor: 0,
+      newExpenseMinor: 0,
+    };
+  }
+
+  async confirmStatementImport(input: StatementImportInput): Promise<ImportHistoryRecord> {
+    const preview = await this.previewStatementImport(input);
+    if (!preview.supported) throw new Error(preview.errorMessage ?? 'Formato no soportado');
+    const record: ImportHistoryRecord = {
+      id: makeId(),
+      accountId: input.accountId,
+      fileName: input.fileName,
+      fileFormat: input.format,
+      fileHashSha256: preview.fileHashSha256,
+      status: 'COMPLETED',
+      importedCount: preview.newCount,
+      createdAt: Date.now(),
+    };
+    this.importHistory.unshift(record);
+    this.notifyListeners('transactionsChanged', {});
+    return record;
+  }
+
+  async getImportHistory(): Promise<{ imports: ImportHistoryRecord[] }> {
+    return { imports: [...this.importHistory] };
+  }
+
+  async previewReconciliation(input: { accountId: string; realBalanceMinor: number }): Promise<ReconciliationPreview> {
+    const acc = this.accounts.find((a) => a.id === input.accountId);
+    if (!acc) throw new Error('Account not found');
+    const calculated = this.computeBalance(acc);
+    const diff = input.realBalanceMinor - calculated;
+    const pendingCount = this.transactions.filter((t) => t.accountId === acc.id && t.status === 'PENDING').length;
+    const direction = diff === 0 ? null : acc.type === 'CREDIT_CARD' ? (diff > 0 ? 'DEBIT' : 'CREDIT') : diff > 0 ? 'CREDIT' : 'DEBIT';
+    return {
+      accountId: acc.id,
+      accountName: acc.name,
+      realBalanceMinor: input.realBalanceMinor,
+      calculatedBalanceMinor: calculated,
+      differenceMinor: diff,
+      pendingTransactionsCount: pendingCount,
+      suggestedAdjustmentDirection: direction,
+      suggestedAdjustmentAmountMinor: Math.abs(diff),
+    };
+  }
+
+  async confirmReconciliation(input: {
+    accountId: string;
+    realBalanceMinor: number;
+    applyAdjustment: boolean;
+    notes?: string;
+  }): Promise<ReconciliationRecord> {
+    const p = await this.previewReconciliation(input);
+    let adjId: string | null = null;
+    if (input.applyAdjustment && p.differenceMinor !== 0 && p.suggestedAdjustmentDirection) {
+      const tx = await this.createTransaction({
+        accountId: input.accountId,
+        direction: p.suggestedAdjustmentDirection,
+        type: 'ADJUSTMENT',
+        amountMinor: p.suggestedAdjustmentAmountMinor,
+        description: input.notes?.trim() || 'Ajuste de conciliación',
+        transactionAt: Date.now(),
+        sourceType: 'RECONCILIATION',
+      });
+      adjId = tx.id;
+    }
+    const rec: ReconciliationRecord = {
+      id: makeId(),
+      accountId: input.accountId,
+      accountName: p.accountName,
+      reconciledAt: Date.now(),
+      realBalanceMinor: p.realBalanceMinor,
+      calculatedBalanceMinor: p.calculatedBalanceMinor,
+      differenceMinor: p.differenceMinor,
+      adjustmentTransactionId: adjId,
+      notes: input.notes?.trim() || null,
+      createdAt: Date.now(),
+    };
+    this.reconciliations.unshift(rec);
+    this.notifyListeners('transactionsChanged', {});
+    return rec;
+  }
+
+  async getReconciliations(options?: { accountId?: string }): Promise<{ reconciliations: ReconciliationRecord[] }> {
+    return {
+      reconciliations: this.reconciliations.filter((r) => !options?.accountId || r.accountId === options.accountId),
     };
   }
 
