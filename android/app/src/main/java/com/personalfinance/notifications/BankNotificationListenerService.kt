@@ -7,6 +7,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.personalfinance.bridge.FinanceBridgePlugin
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -42,6 +43,9 @@ class BankNotificationListenerService : NotificationListenerService() {
                 // Sanitized metadata only: no financial payload logged.
                 if (decision is FilterDecision.Accepted) {
                     Log.d(TAG, "bank=${decision.bankCode.name} outcome=${outcome.name}")
+                    if (outcome == ProcessingOutcome.PROCESSED) {
+                        FinanceBridgePlugin.notifyTransactionsChanged()
+                    }
                 }
             },
         )
