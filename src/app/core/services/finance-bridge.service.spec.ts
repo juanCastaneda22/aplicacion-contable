@@ -1,67 +1,39 @@
 import { TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
 import { IntegrationStatus, NotificationAccessStatus } from '../models/finance.models';
-import { FinanceBridgePlugin } from '../plugins/finance-bridge.plugin';
+import { FinanceBridgeWeb } from '../plugins/finance-bridge.plugin';
 import { FINANCE_BRIDGE_TOKEN, FinanceBridgeService } from './finance-bridge.service';
 
 describe('FinanceBridgeService', () => {
+  let mockBridge: FinanceBridgeWeb;
   let accessResponse: NotificationAccessStatus;
   let integrationResponse: IntegrationStatus;
   let transactionsChangedCb: (() => void) | null;
-  let mockBridge: FinanceBridgePlugin;
 
   beforeEach(() => {
     accessResponse = { granted: true, connected: true };
     integrationResponse = {
       banks: [
-        {
-          code: 'NEQUI',
-          name: 'Nequi',
-          enabled: true,
-          packageVerified: false,
-          validationStatus: 'PENDING_SAMPLES',
-        },
-        {
-          code: 'NU',
-          name: 'Nu',
-          enabled: true,
-          packageVerified: false,
-          validationStatus: 'PENDING_SAMPLES',
-        },
-        {
-          code: 'CAJA_SOCIAL',
-          name: 'Banco Caja Social',
-          enabled: true,
-          packageVerified: false,
-          validationStatus: 'PENDING_SAMPLES',
-        },
+        { code: 'NEQUI', name: 'Nequi', enabled: true, packageVerified: false, validationStatus: 'PENDING_SAMPLES' },
+        { code: 'NU', name: 'Nu', enabled: true, packageVerified: false, validationStatus: 'PENDING_SAMPLES' },
+        { code: 'CAJA_SOCIAL', name: 'Banco Caja Social', enabled: true, packageVerified: false, validationStatus: 'PENDING_SAMPLES' },
       ],
     };
     transactionsChangedCb = null;
 
-    mockBridge = {
-      getNotificationAccessStatus: vi.fn(async () => accessResponse),
-      openNotificationSettings: vi.fn(async () => {}),
-      getIntegrationStatus: vi.fn(async () => integrationResponse),
-      setEnabledBanks: vi.fn(async ({ banks }) => {
-        integrationResponse = {
-          banks: integrationResponse.banks.map((b) => ({
-            ...b,
-            enabled: banks.includes(b.code),
-          })),
-        };
-        return integrationResponse;
-      }),
-      getTransactions: vi.fn(async () => ({ transactions: [] })),
-      getAccounts: vi.fn(async () => ({ accounts: [] })),
-      getDashboard: vi.fn(),
-      createTransaction: vi.fn(),
-      updateTransaction: vi.fn(),
-      addListener: vi.fn(async (_event, listener) => {
-        transactionsChangedCb = listener;
-        return { remove: async () => {} };
-      }),
-    };
+    mockBridge = new FinanceBridgeWeb();
+    vi.spyOn(mockBridge, 'getNotificationAccessStatus').mockImplementation(async () => accessResponse);
+    vi.spyOn(mockBridge, 'getIntegrationStatus').mockImplementation(async () => integrationResponse);
+    vi.spyOn(mockBridge, 'setEnabledBanks').mockImplementation(async ({ banks }) => {
+      integrationResponse = {
+        banks: integrationResponse.banks.map((b) => ({ ...b, enabled: banks.includes(b.code) })),
+      };
+      return integrationResponse;
+    });
+    vi.spyOn(mockBridge, 'addListener').mockImplementation(async (_event, listener) => {
+      transactionsChangedCb = listener;
+      return { remove: async () => {} };
+    });
 
     TestBed.configureTestingModule({
       providers: [

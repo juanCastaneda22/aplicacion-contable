@@ -1,10 +1,23 @@
 import { Injectable, InjectionToken, inject, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 import {
+  Account,
   BankCode,
   BankIntegrationStatus,
+  Category,
+  CategoryType,
+  CreateAccount,
+  CreateCategory,
+  CreateTransaction,
+  DashboardFilters,
+  DashboardSummary,
   IntegrationStatus,
   NotificationAccessStatus,
+  Transaction,
+  TransactionFilters,
+  UpdateAccount,
+  UpdateCategory,
+  UpdateTransaction,
 } from '../models/finance.models';
 import { FinanceBridge, FinanceBridgePlugin } from '../plugins/finance-bridge.plugin';
 
@@ -63,5 +76,56 @@ export class FinanceBridgeService {
 
     const updated = await this.bridge.setEnabledBanks({ banks: nextEnabled });
     this.integrationStatus.set(updated);
+  }
+
+  async getAccounts(includeArchived = false): Promise<Account[]> {
+    const res = await this.bridge.getAccounts({ includeArchived });
+    return res.accounts;
+  }
+
+  async createAccount(input: CreateAccount): Promise<Account> {
+    return this.bridge.createAccount(input);
+  }
+
+  async updateAccount(input: UpdateAccount): Promise<Account> {
+    return this.bridge.updateAccount(input);
+  }
+
+  async archiveAccount(id: string, archived: boolean): Promise<Account> {
+    return this.bridge.archiveAccount({ id, archived });
+  }
+
+  async getCategories(type?: CategoryType): Promise<Category[]> {
+    const res = await this.bridge.getCategories(type ? { type } : {});
+    return res.categories;
+  }
+
+  async createCategory(input: CreateCategory): Promise<Category> {
+    return this.bridge.createCategory(input);
+  }
+
+  async updateCategory(input: UpdateCategory): Promise<Category> {
+    return this.bridge.updateCategory(input);
+  }
+
+  async getTransactions(filters: TransactionFilters = {}): Promise<Transaction[]> {
+    const res = await this.bridge.getTransactions(filters);
+    return res.transactions;
+  }
+
+  async createTransaction(input: CreateTransaction): Promise<Transaction> {
+    return this.bridge.createTransaction(input);
+  }
+
+  async updateTransaction(input: UpdateTransaction): Promise<Transaction> {
+    return this.bridge.updateTransaction(input);
+  }
+
+  async voidTransaction(id: string): Promise<Transaction> {
+    return this.bridge.voidTransaction({ id });
+  }
+
+  async getDashboard(filters: DashboardFilters = {}): Promise<DashboardSummary> {
+    return this.bridge.getDashboard(filters);
   }
 }
