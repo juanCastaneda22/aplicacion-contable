@@ -9,11 +9,14 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.personalfinance.database.FinanceDatabase
+import com.personalfinance.domain.classification.RuleMatchType
+import com.personalfinance.importers.StatementFormat
 import com.personalfinance.notifications.AuthorizedBankRegistry
 import com.personalfinance.notifications.BankCode
 import com.personalfinance.notifications.BankNotificationListenerService
 import com.personalfinance.repositories.AccountRecord
 import com.personalfinance.repositories.AccountType
+import com.personalfinance.repositories.AutomationRepository
 import com.personalfinance.repositories.CategoryRecord
 import com.personalfinance.repositories.CategoryType
 import com.personalfinance.repositories.CreateAccountInput
@@ -43,12 +46,16 @@ class FinanceBridgePlugin : Plugin() {
 
     private lateinit var registry: AuthorizedBankRegistry
     private lateinit var repository: FinanceRepository
+    private lateinit var automation: AutomationRepository
     private val dbExecutor = Executors.newSingleThreadExecutor()
 
     override fun load() {
         super.load()
         registry = AuthorizedBankRegistry.createDefault(context)
-        repository = RoomFinanceRepository(FinanceDatabase.getInstance(context))
+        val db = FinanceDatabase.getInstance(context)
+        val roomRepo = RoomFinanceRepository(db)
+        repository = roomRepo
+        automation = AutomationRepository(db, roomRepo)
         activeInstances.add(WeakReference(this))
     }
 
@@ -251,6 +258,220 @@ class FinanceBridgePlugin : Plugin() {
     fun voidTransaction(call: PluginCall) {
         runDb(call, notifyChanged = true) {
             repository.voidTransaction(call.requireString("id")).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun getClassificationRules(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getClassificationRules().forEach {
+                arr.put(
+                    JSObject()
+                        .put("id", it.id)
+                        .put("pattern", it.pattern)
+                        .put("matchType", it.matchType.name)
+                        .put("categoryId", it.categoryId)
+                        .put("priority", it.priority)
+                        .put("enabled", it.enabled),
+                )
+            }
+            JSObject().put("rules", arr)
+        }
+    }
+
+    @PluginMethod
+    fun createClassificationRule(call: PluginCall) {
+        runDb(call) {
+            val matchType = call.getString("matchType")?.let { RuleMatchType.valueOf(it.uppercase()) }
+                ?: RuleMatchType.CONTAINS
+            val priority = call.getInt("priority", 95) ?: 95
+            val created = automation.createClassificationRule(
+                pattern = call.requireString("pattern"),
+                matchType = matchType,
+                categoryId = call.requireString("categoryId"),
+                priority = priority,
+            )
+            JSObject()
+                .put("id", created.id)
+                .put("pattern", created.pattern)
+                .put("matchType", created.matchType.name)
+                .put("categoryId", created.categoryId)
+                .put("priority", created.priority)
+                .put("enabled", created.enabled)
+        }
+    }
+
+    @PluginMethod
+    fun getSuggestedTransfers(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getSuggestedTransfers().forEach {
+                arr.put(
+                    JSObject()
+                        .put("id", it.id)
+                        .put("debitTransactionId", it.debitTransactionId)
+                        .put("creditTransactionId", it.creditTransactionId)
+                        .put("debitAccountId", it.debitAccountId)
+                        .put("creditAccountId", it.creditAccountId)
+                        .put("debitAccountName", it.debitAccountName)
+                        .put("creditAccountName", it.creditAccountName)
+                        .put("amountMinor", it.amountMinor)
+                        .put("transactionAt", it.transactionAt)
+                        .put("isCreditCardPayment", it.isCreditCardPayment)
+                        .put("confidence", it.confidence)
+                        .put("status", it.status),
+                )
+            }
+            JSObject().put("transfers", arr)
+        }
+    }
+
+    @PluginMethod
+    fun confirmTransfer(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            automation.confirmTransfer(call.requireString("id"))
+            JSObject().put("ok", true)
+        }
+    }
+
+    @PluginMethod
+    fun dismissTransfer(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            automation.dismissTransfer(call.requireString("id"))
+            JSObject().put("ok", true)
+        }
+    }
+
+    @PluginMethod
+    fun previewStatementImport(call: PluginCall) {
+        runDb(call) {
+            val preview = automation.previewStatementImport(
+                accountId = call.requireString("accountId"),
+                fileName = call.requireString("fileName"),
+                format = StatementFormat.valueOf(call.requireString("format").uppercase()),
+                contentBase64 = call.requireString("contentBase64"),
+            )
+            JSObject()
+                .put("fileName", preview.fileName)
+                .put("format", preview.format.name)
+                .put("fileHashSha256", preview.fileHashSha256)
+                .put("alreadyImported", preview.alreadyImported)
+                .put("supported", preview.supported)
+                .put("errorMessage", preview.errorMessage)
+                .put("totalFound", preview.totalFound)
+                .put("newCount", preview.newCount)
+                .put("duplicateCount", preview.duplicateCount)
+                .put("pendingCount", preview.pendingCount)
+                .put("newIncomeMinor", preview.newIncomeMinor)
+                .put("newExpenseMinor", preview.newExpenseMinor)
+        }
+    }
+
+    @PluginMethod
+    fun confirmStatementImport(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val record = automation.confirmStatementImport(
+                accountId = call.requireString("accountId"),
+                fileName = call.requireString("fileName"),
+                format = StatementFormat.valueOf(call.requireString("format").uppercase()),
+                contentBase64 = call.requireString("contentBase64"),
+            )
+            JSObject()
+                .put("id", record.id)
+                .put("accountId", record.accountId)
+                .put("fileName", record.fileName)
+                .put("fileFormat", record.fileFormat)
+                .put("fileHashSha256", record.fileHashSha256)
+                .put("status", record.status)
+                .put("importedCount", record.importedCount)
+                .put("createdAt", record.createdAt)
+        }
+    }
+
+    @PluginMethod
+    fun getImportHistory(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getImportHistory().forEach {
+                arr.put(
+                    JSObject()
+                        .put("id", it.id)
+                        .put("accountId", it.accountId)
+                        .put("fileName", it.fileName)
+                        .put("fileFormat", it.fileFormat)
+                        .put("fileHashSha256", it.fileHashSha256)
+                        .put("status", it.status)
+                        .put("importedCount", it.importedCount)
+                        .put("createdAt", it.createdAt),
+                )
+            }
+            JSObject().put("imports", arr)
+        }
+    }
+
+    @PluginMethod
+    fun previewReconciliation(call: PluginCall) {
+        runDb(call) {
+            val p = automation.previewReconciliation(
+                accountId = call.requireString("accountId"),
+                realBalanceMinor = call.requireLong("realBalanceMinor"),
+            )
+            JSObject()
+                .put("accountId", p.accountId)
+                .put("accountName", p.accountName)
+                .put("realBalanceMinor", p.realBalanceMinor)
+                .put("calculatedBalanceMinor", p.calculatedBalanceMinor)
+                .put("differenceMinor", p.differenceMinor)
+                .put("pendingTransactionsCount", p.pendingTransactionsCount)
+                .put("suggestedAdjustmentDirection", p.suggestedAdjustmentDirection?.name)
+                .put("suggestedAdjustmentAmountMinor", p.suggestedAdjustmentAmountMinor)
+        }
+    }
+
+    @PluginMethod
+    fun confirmReconciliation(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val r = automation.confirmReconciliation(
+                accountId = call.requireString("accountId"),
+                realBalanceMinor = call.requireLong("realBalanceMinor"),
+                applyAdjustment = call.getBoolean("applyAdjustment", false) ?: false,
+                notes = call.getString("notes"),
+            )
+            JSObject()
+                .put("id", r.id)
+                .put("accountId", r.accountId)
+                .put("accountName", r.accountName)
+                .put("reconciledAt", r.reconciledAt)
+                .put("realBalanceMinor", r.realBalanceMinor)
+                .put("calculatedBalanceMinor", r.calculatedBalanceMinor)
+                .put("differenceMinor", r.differenceMinor)
+                .put("adjustmentTransactionId", r.adjustmentTransactionId)
+                .put("notes", r.notes)
+                .put("createdAt", r.createdAt)
+        }
+    }
+
+    @PluginMethod
+    fun getReconciliations(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getReconciliations(call.getString("accountId")).forEach {
+                arr.put(
+                    JSObject()
+                        .put("id", it.id)
+                        .put("accountId", it.accountId)
+                        .put("accountName", it.accountName)
+                        .put("reconciledAt", it.reconciledAt)
+                        .put("realBalanceMinor", it.realBalanceMinor)
+                        .put("calculatedBalanceMinor", it.calculatedBalanceMinor)
+                        .put("differenceMinor", it.differenceMinor)
+                        .put("adjustmentTransactionId", it.adjustmentTransactionId)
+                        .put("notes", it.notes)
+                        .put("createdAt", it.createdAt),
+                )
+            }
+            JSObject().put("reconciliations", arr)
         }
     }
 
