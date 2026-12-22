@@ -6,13 +6,21 @@ import {
   BankIntegrationStatus,
   Category,
   CategoryType,
+  ClassificationRule,
   CreateAccount,
   CreateCategory,
+  CreateClassificationRule,
   CreateTransaction,
   DashboardFilters,
   DashboardSummary,
+  ImportHistoryRecord,
   IntegrationStatus,
   NotificationAccessStatus,
+  ReconciliationPreview,
+  ReconciliationRecord,
+  StatementImportInput,
+  StatementImportPreview,
+  SuggestedTransfer,
   Transaction,
   TransactionFilters,
   UpdateAccount,
@@ -127,5 +135,54 @@ export class FinanceBridgeService {
 
   async getDashboard(filters: DashboardFilters = {}): Promise<DashboardSummary> {
     return this.bridge.getDashboard(filters);
+  }
+
+  async getClassificationRules(): Promise<ClassificationRule[]> {
+    return (await this.bridge.getClassificationRules()).rules;
+  }
+
+  async createClassificationRule(input: CreateClassificationRule): Promise<ClassificationRule> {
+    return this.bridge.createClassificationRule(input);
+  }
+
+  async getSuggestedTransfers(): Promise<SuggestedTransfer[]> {
+    return (await this.bridge.getSuggestedTransfers()).transfers;
+  }
+
+  async confirmTransfer(id: string): Promise<void> {
+    await this.bridge.confirmTransfer({ id });
+  }
+
+  async dismissTransfer(id: string): Promise<void> {
+    await this.bridge.dismissTransfer({ id });
+  }
+
+  async previewStatementImport(input: StatementImportInput): Promise<StatementImportPreview> {
+    return this.bridge.previewStatementImport(input);
+  }
+
+  async confirmStatementImport(input: StatementImportInput): Promise<ImportHistoryRecord> {
+    return this.bridge.confirmStatementImport(input);
+  }
+
+  async getImportHistory(): Promise<ImportHistoryRecord[]> {
+    return (await this.bridge.getImportHistory()).imports;
+  }
+
+  async previewReconciliation(accountId: string, realBalanceMinor: number): Promise<ReconciliationPreview> {
+    return this.bridge.previewReconciliation({ accountId, realBalanceMinor });
+  }
+
+  async confirmReconciliation(input: {
+    accountId: string;
+    realBalanceMinor: number;
+    applyAdjustment: boolean;
+    notes?: string;
+  }): Promise<ReconciliationRecord> {
+    return this.bridge.confirmReconciliation(input);
+  }
+
+  async getReconciliations(accountId?: string): Promise<ReconciliationRecord[]> {
+    return (await this.bridge.getReconciliations(accountId ? { accountId } : {})).reconciliations;
   }
 }

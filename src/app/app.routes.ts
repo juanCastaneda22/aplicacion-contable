@@ -12,6 +12,21 @@ export const routes: Routes = [
       import('./features/onboarding/onboarding.page').then((m) => m.OnboardingPage),
   },
   {
+    path: 'transfers',
+    loadComponent: () =>
+      import('./features/transfers/transfers.page').then((m) => m.TransfersPage),
+  },
+  {
+    path: 'imports',
+    loadComponent: () =>
+      import('./features/imports/imports.page').then((m) => m.ImportsPage),
+  },
+  {
+    path: 'reconciliation',
+    loadComponent: () =>
+      import('./features/reconciliation/reconciliation.page').then((m) => m.ReconciliationPage),
+  },
+  {
     path: 'dashboard',
     redirectTo: 'tabs/dashboard',
     pathMatch: 'full',
@@ -39,6 +54,11 @@ export const routes: Routes = [
         path: 'categories',
         loadComponent: () =>
           import('./features/categories/categories.page').then((m) => m.CategoriesPage),
+      },
+      {
+        path: 'settings',
+        loadComponent: () =>
+          import('./features/settings/settings.page').then((m) => m.SettingsPage),
       },
       {
         path: '',

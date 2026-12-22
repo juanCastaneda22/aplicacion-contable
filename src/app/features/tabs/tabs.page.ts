@@ -8,6 +8,7 @@ import {
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
 import {
+  ellipsisHorizontalOutline,
   listOutline,
   pieChartOutline,
   pricetagsOutline,
@@ -37,12 +38,16 @@ import {
           <ion-icon name="pricetags-outline"></ion-icon>
           <ion-label>Categorías</ion-label>
         </ion-tab-button>
+        <ion-tab-button tab="settings">
+          <ion-icon name="ellipsis-horizontal-outline"></ion-icon>
+          <ion-label>Más</ion-label>
+        </ion-tab-button>
       </ion-tab-bar>
     </ion-tabs>
   `,
 })
 export class TabsPage {
   constructor() {
-    addIcons({ pieChartOutline, walletOutline, listOutline, pricetagsOutline });
+    addIcons({ pieChartOutline, walletOutline, listOutline, pricetagsOutline, ellipsisHorizontalOutline });
   }
 }

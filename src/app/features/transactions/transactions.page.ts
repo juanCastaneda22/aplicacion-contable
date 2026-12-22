@@ -7,6 +7,7 @@ import {
   IonButtons,
   IonCard,
   IonCardContent,
+  IonCheckbox,
   IonChip,
   IonContent,
   IonHeader,
@@ -62,6 +63,7 @@ import {
     IonIcon,
     IonContent,
     IonSearchbar,
+    IonCheckbox,
     IonChip,
     IonCard,
     IonCardContent,
@@ -255,6 +257,13 @@ import {
                 }
               </ion-select>
             </ion-item>
+            @if (editingId() && formCategoryId) {
+              <ion-item lines="none">
+                <ion-checkbox [(ngModel)]="saveFutureRule" labelPlacement="end">
+                  Guardar regla para futuras compras similares
+                </ion-checkbox>
+              </ion-item>
+            }
             <ion-item>
               <ion-input
                 label="Descripción"
@@ -374,6 +383,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
   formReference = '';
   formDate = toDateInputValue(Date.now());
   formStatus: TransactionStatus = 'CONFIRMED';
+  saveFutureRule = false;
 
   readonly formatCopMinor = formatCopMinor;
   readonly formatBogotaDateTime = formatBogotaDateTime;
@@ -473,6 +483,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.formReference = tx.reference ?? '';
     this.formDate = toDateInputValue(tx.transactionAt);
     this.formStatus = tx.status;
+    this.saveFutureRule = false;
     this.formError.set(null);
     this.modalOpen.set(true);
   }
@@ -509,6 +520,14 @@ export class TransactionsPage implements OnInit, OnDestroy {
           transactionAt,
           status: this.formStatus,
         });
+        if (this.saveFutureRule && this.formCategoryId) {
+          await this.bridge.createClassificationRule({
+            pattern: this.formDescription.trim(),
+            matchType: 'CONTAINS',
+            categoryId: this.formCategoryId,
+            priority: 95,
+          });
+        }
       } else {
         await this.bridge.createTransaction({
           accountId: this.formAccountId,
