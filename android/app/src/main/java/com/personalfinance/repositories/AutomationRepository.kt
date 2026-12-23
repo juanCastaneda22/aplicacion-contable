@@ -152,8 +152,7 @@ class AutomationRepository(
         onPendingEventInserted: (PendingNotificationEventView) -> Unit = {},
     ): ProcessingOutcome {
         val rules = getClassificationRules()
-        val bankAccounts = financeRepository.getAccounts(includeArchived = false)
-            .filter { it.bankCode.equals(movement.bank.name, ignoreCase = true) }
+        val bankAccounts = activeAccountRecordsForBank(movement.bank.name)
         val targetAccountId = resolveTargetAccountId(bankAccounts, movement.productHint)
 
         // Business rule: incoming movements from Nequi and Nu, and ALL SMS movements,
@@ -196,19 +195,41 @@ class AutomationRepository(
             return ProcessingOutcome.PENDING_REVIEW
         }
 
-        val existingSources = database.transactionSourceDao().getAll().map {
-            ExistingSourceRef(it.transactionId, it.sourceType, it.sourceIdentifier, it.payloadHash)
+        // Indexed deduplication lookup — avoids full-table scans on transactions/sources.
+        val payloadHash = pipeline.computePayloadHash(movement)
+        val existingSources = buildList {
+            database.transactionSourceDao().findByOrigin(movement.sourceType, movement.sourceIdentifier)
+                ?.let { add(ExistingSourceRef(it.transactionId, it.sourceType, it.sourceIdentifier, it.payloadHash)) }
+            database.transactionSourceDao().findByPayloadHash(payloadHash)
+                ?.let { s ->
+                    if (none { it.transactionId == s.transactionId && it.sourceIdentifier == s.sourceIdentifier }) {
+                        add(ExistingSourceRef(s.transactionId, s.sourceType, s.sourceIdentifier, s.payloadHash))
+                    }
+                }
         }
-        val existingTxs = database.transactionDao().getAll().map {
-            ExistingTxSnapshot(
-                it.id,
-                it.accountId,
-                it.amountMinor,
-                TransactionDirection.valueOf(it.direction),
-                it.description,
-                it.reference,
-                it.transactionAt,
+        val windowMs = 24L * 60L * 60L * 1000L
+        val existingTxs = if (targetAccountId != null) {
+            val byWindow = database.transactionDao().findByAccountInWindow(
+                accountId = targetAccountId,
+                fromUtcMillis = movement.transactionAtUtcMillis - windowMs,
+                toUtcMillis = movement.transactionAtUtcMillis + windowMs,
             )
+            val byRef = movement.reference?.trim()?.takeIf { it.isNotEmpty() }?.let { ref ->
+                database.transactionDao().findByAccountAndReference(targetAccountId, ref)
+            }.orEmpty()
+            (byWindow + byRef).distinctBy { it.id }.map {
+                ExistingTxSnapshot(
+                    it.id,
+                    it.accountId,
+                    it.amountMinor,
+                    TransactionDirection.valueOf(it.direction),
+                    it.description,
+                    it.reference,
+                    it.transactionAt,
+                )
+            }
+        } else {
+            emptyList()
         }
 
         val decision = pipeline.evaluate(movement, targetAccountId, existingSources, existingTxs, rules)
@@ -351,8 +372,7 @@ class AutomationRepository(
             return PendingEventRecordResult.AlreadyExists(duplicatePending.toView())
         }
 
-        val bankAccounts = financeRepository.getAccounts(includeArchived = false)
-            .filter { it.bankCode.equals(bankCode.name, ignoreCase = true) }
+        val bankAccounts = activeAccountRecordsForBank(bankCode.name)
         val suggestedAccountId = resolveTargetAccountId(bankAccounts, pending.productHint)
         val suggestedCategoryId = ClassificationEngine().classify(pending.redactedSummary, getClassificationRules())
 
@@ -416,10 +436,13 @@ class AutomationRepository(
     fun getOpenPendingCount(): Int {
         val openEvents = database.pendingNotificationEventDao().getPending()
         val eventSourceIds = openEvents.map { it.sourceIdentifier }.toSet()
-        val openPendingTxCount = database.transactionDao().getAll().count { tx ->
-            if (tx.status != TransactionStatus.PENDING.name) return@count false
-            val sources = database.transactionSourceDao().getByTransaction(tx.id)
-            sources.none { eventSourceIds.contains(it.sourceIdentifier) }
+        val pendingTxs = database.transactionDao().getByStatus(TransactionStatus.PENDING.name)
+        if (pendingTxs.isEmpty()) return openEvents.size
+        val sourcesByTx = database.transactionSourceDao()
+            .getByTransactionIds(pendingTxs.map { it.id })
+            .groupBy { it.transactionId }
+        val openPendingTxCount = pendingTxs.count { tx ->
+            sourcesByTx[tx.id].orEmpty().none { eventSourceIds.contains(it.sourceIdentifier) }
         }
         return openEvents.size + openPendingTxCount
     }
@@ -436,8 +459,7 @@ class AutomationRepository(
         val current = database.pendingNotificationEventDao().getById(eventId) ?: return null
         if (current.status != "PENDING") return null
 
-        val bankAccounts = financeRepository.getAccounts(includeArchived = false)
-            .filter { it.bankCode.equals(current.bankCode, ignoreCase = true) }
+        val bankAccounts = activeAccountRecordsForBank(current.bankCode)
         val suggestedAccountId = current.suggestedAccountId
             ?.takeIf { id -> bankAccounts.any { it.id == id } }
             ?: resolveTargetAccountId(bankAccounts, current.productHint)
@@ -489,8 +511,7 @@ class AutomationRepository(
                 null -> null
             }
 
-        val bankAccounts = financeRepository.getAccounts(includeArchived = false)
-            .filter { it.bankCode.equals(current.bankCode, ignoreCase = true) }
+        val bankAccounts = activeAccountRecordsForBank(current.bankCode)
         val resolvedAccountId = accountId?.takeIf { it.isNotBlank() }
             ?: current.suggestedAccountId?.takeIf { id -> bankAccounts.any { it.id == id } }
             ?: resolveTargetAccountId(bankAccounts, current.productHint)
@@ -626,35 +647,39 @@ class AutomationRepository(
     ): PendingNotificationEventEntity? {
         if (amountMinor == null || amountMinor <= 0L) return null
         val sameRefOrCloseTimeWindowMs = 10L * 60L * 1000L
+        val fromMs = postedAtUtcMillis - sameRefOrCloseTimeWindowMs
+        val toMs = postedAtUtcMillis + sameRefOrCloseTimeWindowMs
+        val cleanRef = reference?.trim()?.takeIf { it.isNotEmpty() }
 
-        // Check existing pending events from the same bank (e.g. app notification vs SMS).
-        val matchingPending = database.pendingNotificationEventDao().getPending().firstOrNull { ev ->
-            ev.bankCode.equals(bankCode.name, ignoreCase = true) &&
-                ev.detectedAmountMinor == amountMinor &&
-                (direction == null || ev.detectedDirection == direction.name) &&
-                (
-                    (!reference.isNullOrBlank() && reference.equals(ev.reference, ignoreCase = true)) ||
-                        kotlin.math.abs(ev.postedAtUtcMillis - postedAtUtcMillis) <= sameRefOrCloseTimeWindowMs
-                )
-        }
+        // Indexed lookup across pending events from the same bank (e.g. app notification vs SMS).
+        val matchingPending = database.pendingNotificationEventDao()
+            .findPendingDuplicates(
+                bankCode = bankCode.name,
+                amountMinor = amountMinor,
+                fromUtcMillis = fromMs,
+                toUtcMillis = toMs,
+                reference = cleanRef,
+            )
+            .firstOrNull { ev -> direction == null || ev.detectedDirection == direction.name }
         if (matchingPending != null) return matchingPending
 
-        // Check already-persisted transactions (notifications or imports) for exact match.
-        val bankAccountIds = financeRepository.getAccounts(includeArchived = true)
+        // Indexed lookup across persisted transactions for this bank (avoids loading all accounts/txs).
+        val bankAccountIds = database.accountDao().getAll()
             .filter { it.bankCode.equals(bankCode.name, ignoreCase = true) }
             .map { it.id }
-            .toSet()
 
-        val matchingTx = database.transactionDao().getAll().firstOrNull { tx ->
-            bankAccountIds.contains(tx.accountId) &&
-                tx.status != TransactionStatus.REVERSED.name &&
-                tx.status != TransactionStatus.REJECTED.name &&
-                tx.amountMinor == amountMinor &&
-                (direction == null || tx.direction == direction.name) &&
-                (
-                    (!reference.isNullOrBlank() && reference.equals(tx.reference, ignoreCase = true)) ||
-                        kotlin.math.abs(tx.transactionAt - postedAtUtcMillis) <= sameRefOrCloseTimeWindowMs
+        val matchingTx = if (bankAccountIds.isNotEmpty()) {
+            database.transactionDao()
+                .findPotentialDuplicates(
+                    accountIds = bankAccountIds,
+                    amountMinor = amountMinor,
+                    fromUtcMillis = fromMs,
+                    toUtcMillis = toMs,
+                    reference = cleanRef,
                 )
+                .firstOrNull { tx -> direction == null || tx.direction == direction.name }
+        } else {
+            null
         }
 
         if (matchingTx != null) {
@@ -698,18 +723,31 @@ class AutomationRepository(
             return false
         }
         val windowMs = 48L * 60L * 60L * 1000L
-        return database.transactionDao().getAll().any { tx ->
-            tx.direction == TransactionDirection.DEBIT.name &&
-                tx.status != TransactionStatus.REVERSED.name &&
-                tx.status != TransactionStatus.REJECTED.name &&
-                tx.amountMinor == amountMinor &&
-                (targetAccountId == null || tx.accountId != targetAccountId) &&
-                (
-                    kotlin.math.abs(tx.transactionAt - postedAtUtcMillis) <= windowMs ||
-                        (!reference.isNullOrBlank() && reference.equals(tx.reference, ignoreCase = true))
-                )
-        }
+        return database.transactionDao().existsMatchingDebit(
+            excludeAccountId = targetAccountId,
+            amountMinor = amountMinor,
+            fromUtcMillis = postedAtUtcMillis - windowMs,
+            toUtcMillis = postedAtUtcMillis + windowMs,
+            reference = reference?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
+
+    private fun activeAccountRecordsForBank(bankCode: String): List<AccountRecord> =
+        database.accountDao().getActive()
+            .filter { it.bankCode.equals(bankCode, ignoreCase = true) }
+            .map { entity ->
+                AccountRecord(
+                    id = entity.id,
+                    bankCode = entity.bankCode,
+                    name = entity.name,
+                    type = AccountType.valueOf(entity.productType),
+                    initialBalanceMinor = entity.initialBalanceMinor,
+                    cutoffDate = entity.cutoffDate,
+                    currentBalanceMinor = entity.initialBalanceMinor,
+                    currency = entity.currency,
+                    archived = entity.status != "ACTIVE",
+                )
+            }
 
     private fun PendingNotificationEventEntity.toView(
         senderNameOverride: String? = null,

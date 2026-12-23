@@ -39,6 +39,13 @@ class MovementPipeline(
     private val deduplicationEngine: DeduplicationEngine = DeduplicationEngine(),
     private val classificationEngine: ClassificationEngine = ClassificationEngine(),
 ) {
+    fun computePayloadHash(movement: NormalizedMovement): String =
+        Sha256Hasher.sha256Hex(
+            "${movement.bank.name}|${movement.direction.name}|${movement.type.name}|" +
+                "${movement.amountMinor}|${movement.currency}|${movement.description}|" +
+                "${movement.reference.orEmpty()}|${movement.transactionAtUtcMillis}|${movement.sourceIdentifier}",
+        )
+
     fun evaluate(
         movement: NormalizedMovement,
         targetAccountId: String?,
@@ -46,11 +53,7 @@ class MovementPipeline(
         existingTransactions: List<ExistingTxSnapshot>,
         rules: List<ClassificationRuleRecord>,
     ): PipelineDecision {
-        val payloadHash = Sha256Hasher.sha256Hex(
-            "${movement.bank.name}|${movement.direction.name}|${movement.type.name}|" +
-                "${movement.amountMinor}|${movement.currency}|${movement.description}|" +
-                "${movement.reference.orEmpty()}|${movement.transactionAtUtcMillis}|${movement.sourceIdentifier}",
-        )
+        val payloadHash = computePayloadHash(movement)
 
         // Insufficient information (no mapped account or invalid amount) -> PENDING without altering balances.
         if (targetAccountId.isNullOrBlank() || movement.amountMinor <= 0L) {

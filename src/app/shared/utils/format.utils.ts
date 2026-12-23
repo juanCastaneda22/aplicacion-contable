@@ -64,9 +64,24 @@ export function formatBogotaDateTime(utcMillis: number): string {
   }).format(new Date(utcMillis));
 }
 
+export function bogotaDateParts(utcMillis: number): { year: number; month: number; day: number } {
+  // America/Bogota is UTC-5 year-round (no DST).
+  const bogota = new Date(utcMillis - 5 * 60 * 60 * 1000);
+  return {
+    year: bogota.getUTCFullYear(),
+    month: bogota.getUTCMonth(), // 0-indexed
+    day: bogota.getUTCDate(),
+  };
+}
+
+export function bogotaCurrentYearMonth(nowMillis: number = Date.now()): { year: number; month: number } {
+  const { year, month } = bogotaDateParts(nowMillis);
+  return { year, month };
+}
+
 export function toDateInputValue(utcMillis: number): string {
-  const d = new Date(utcMillis);
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  const { year, month, day } = bogotaDateParts(utcMillis);
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
 export function bankLabel(code?: BankCode | string | null): string {

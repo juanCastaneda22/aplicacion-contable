@@ -229,6 +229,16 @@ class BankNotificationListenerService : NotificationListenerService() {
             isGroupSummary = isGroupSummary,
         )
 
+        if (SampleCaptureSession.isEnabled()) {
+            val sourceType = if (isSmsPkg && !isVerifiedBankPkg) "SMS" else "BANK_APP"
+            val bankHint = if (isSmsPkg && !isVerifiedBankPkg) {
+                BankCode.CAJA_SOCIAL.name
+            } else {
+                registry.resolveBank(pkg)?.name
+            }
+            SampleCaptureSession.recordIfEnabled(raw, sourceType, bankHint)
+        }
+
         executor.execute {
             runCatching {
                 if (isSmsPkg && !isVerifiedBankPkg) {

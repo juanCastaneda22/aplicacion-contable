@@ -35,7 +35,7 @@ export class AppComponent implements OnInit, OnDestroy {
         if (currentUrl.startsWith('/tabs/')) {
           queryParams['returnTo'] = currentUrl;
         }
-        void this.router.navigate(['/onboarding'], { queryParams });
+        void this.router.navigate(['/pending'], { queryParams });
       });
     });
 
@@ -44,7 +44,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const launchEventId = await this.bridge.consumePendingLaunchEvent();
     if (launchEventId) {
       await this.navCtrl.navigateRoot(['/tabs/dashboard'], { animated: false });
-      await this.router.navigate(['/onboarding'], {
+      await this.router.navigate(['/pending'], {
         queryParams: { pendingEventId: launchEventId, returnTo: '/tabs/dashboard' },
       });
     }

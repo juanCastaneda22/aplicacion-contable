@@ -34,6 +34,11 @@ class NotificationDiagnosticsStore(context: Context) {
             .putString("${prefix}_last_outcome", outcome.name)
             .putLong("${prefix}_last_event_at", timestampUtcMillis)
 
+        val prevAny = prefs.getLong(KEY_LAST_ANY_EVENT_AT, -1L)
+        if (timestampUtcMillis > prevAny) {
+            editor.putLong(KEY_LAST_ANY_EVENT_AT, timestampUtcMillis)
+        }
+
         if (reason != null) {
             editor.putString("${prefix}_last_reason", reason)
         } else {
@@ -67,7 +72,14 @@ class NotificationDiagnosticsStore(context: Context) {
         )
     }
 
+    @Synchronized
+    fun readLastAnyEventAtUtcMillis(): Long? {
+        val lastAt = prefs.getLong(KEY_LAST_ANY_EVENT_AT, -1L)
+        return if (lastAt > 0L) lastAt else null
+    }
+
     companion object {
         private const val PREFS_NAME = "personal_finance_notif_diagnostics"
+        private const val KEY_LAST_ANY_EVENT_AT = "global_last_event_at"
     }
 }

@@ -3,22 +3,18 @@ import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
-  AlertController,
   IonBackButton,
   IonButton,
   IonButtons,
   IonCard,
   IonCardContent,
-  IonChip,
   IonContent,
-  IonFooter,
   IonHeader,
   IonIcon,
   IonInput,
   IonItem,
   IonLabel,
   IonList,
-  IonModal,
   IonNote,
   IonSelect,
   IonSelectOption,
@@ -32,54 +28,28 @@ import {
 import { addIcons } from 'ionicons';
 import {
   alertCircleOutline,
-  bagHandleOutline,
-  carOutline,
-  cashOutline,
+  batteryChargingOutline,
+  bugOutline,
   checkmarkCircleOutline,
   chevronDownOutline,
   chevronUpOutline,
-  closeOutline,
-  ellipsisHorizontalCircleOutline,
-  flashOutline,
-  gameControllerOutline,
-  giftOutline,
-  homeOutline,
+  copyOutline,
   lockClosedOutline,
-  medkitOutline,
   notificationsOutline,
-  pawOutline,
-  pricetagOutline,
   refreshOutline,
-  repeatOutline,
-  restaurantOutline,
-  schoolOutline,
-  storefrontOutline,
-  trendingUpOutline,
-  walletOutline,
+  trashOutline,
 } from 'ionicons/icons';
 import { Subscription } from 'rxjs';
 import {
   Account,
   BankIntegrationStatus,
   CajaSocialSmsConfig,
-  Category,
+  CaptureHealthStatus,
+  ObfuscatedNotificationSample,
   PendingNotificationEvent,
-  TransactionDirection,
-  TransactionType,
 } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
-import {
-  SheetPickerModalComponent,
-  SheetPickerOption,
-} from '../../shared/components/sheet-picker-modal.component';
-import {
-  bankShortCode,
-  formatAccountLabel,
-  formatBogotaDateTime,
-  formatCopInputMask,
-  formatCopMinor,
-  parseCopToMinor,
-} from '../../shared/utils/format.utils';
+import { bankShortCode, formatBogotaDateTime } from '../../shared/utils/format.utils';
 
 @Component({
   selector: 'app-onboarding',
@@ -88,17 +58,14 @@ import {
     CommonModule,
     FormsModule,
     RouterLink,
-    SheetPickerModalComponent,
     IonHeader,
     IonToolbar,
     IonButtons,
     IonBackButton,
     IonTitle,
     IonContent,
-    IonFooter,
     IonCard,
     IonCardContent,
-    IonChip,
     IonList,
     IonItem,
     IonLabel,
@@ -107,7 +74,6 @@ import {
     IonIcon,
     IonNote,
     IonText,
-    IonModal,
     IonInput,
     IonSelect,
     IonSelectOption,
@@ -150,57 +116,94 @@ import {
           </ion-card>
         }
 
-        <!-- Single compact service status card -->
-        <ion-card class="status-card">
-          <ion-card-content class="compact-status">
-            <div class="status-left">
-              <span class="status-dot" [class.ok]="accessStatus().granted && accessStatus().connected" [class.warn]="accessStatus().granted && !accessStatus().connected"></span>
-              <div>
-                <strong data-testid="service-status-badge">{{ statusBadgeLabel() }}</strong>
-                <p class="status-desc" data-testid="capture-status-note">{{ captureStatusLabel() }}</p>
+        <!-- Capture health & battery card -->
+        <ion-card class="status-card" data-testid="capture-health-card">
+          <ion-card-content>
+            <div class="compact-status">
+              <div class="status-left">
+                <span
+                  class="status-dot"
+                  [class.ok]="captureHealth()?.status === 'OK'"
+                  [class.warn]="captureHealth()?.status === 'WARNING' || captureHealth()?.status === 'STALE' || captureHealth()?.status === 'NO_EVENTS_YET'"
+                ></span>
+                <div>
+                  <strong data-testid="service-status-badge">{{ statusBadgeLabel() }}</strong>
+                  <p class="status-desc" data-testid="capture-status-note">{{ captureStatusLabel() }}</p>
+                </div>
               </div>
+              @if (!isSimulated() && accessStatus().postNotificationsGranted === false) {
+                <ion-button
+                  size="small"
+                  fill="outline"
+                  (click)="onRequestPostNotifications()"
+                  data-testid="request-post-notif-btn"
+                >
+                  Permitir
+                </ion-button>
+              }
             </div>
-            @if (!isSimulated() && accessStatus().postNotificationsGranted === false) {
-              <ion-button
-                size="small"
-                fill="outline"
-                (click)="onRequestPostNotifications()"
-                data-testid="request-post-notif-btn"
-              >
-                Permitir
-              </ion-button>
+
+            @if (captureHealth(); as health) {
+              <div class="health-details">
+                <div class="health-row">
+                  <span>Última notificación recibida</span>
+                  <strong class="tabular-nums" data-testid="last-notif-label">
+                    {{ lastNotificationLabel(health) }}
+                  </strong>
+                </div>
+                @if (health.status === 'STALE') {
+                  <div class="stale-warning" data-testid="stale-capture-warning">
+                    <ion-icon name="alert-circle-outline"></ion-icon>
+                    <span>
+                      Han pasado {{ health.daysSinceLastNotification }} días sin recibir notificaciones bancarias.
+                      Revisa el acceso y el ahorro de batería.
+                    </span>
+                  </div>
+                }
+                <div class="battery-box" data-testid="battery-guide-box">
+                  <div class="battery-head">
+                    <ion-icon name="battery-charging-outline"></ion-icon>
+                    <strong>
+                      Batería ({{ health.batteryGuideTitle }}) ·
+                      {{ health.ignoringBatteryOptimizations ? 'Sin restricciones' : 'Optimizada' }}
+                    </strong>
+                  </div>
+                  @if (!health.ignoringBatteryOptimizations || isSimulated()) {
+                    <p class="battery-steps">{{ health.batteryGuideSteps }}</p>
+                  }
+                  @if (!isSimulated()) {
+                    <ion-button
+                      size="small"
+                      fill="outline"
+                      (click)="onOpenBatterySettings()"
+                      data-testid="battery-settings-btn"
+                    >
+                      Configurar batería
+                    </ion-button>
+                  }
+                </div>
+              </div>
             }
           </ion-card-content>
         </ion-card>
 
-        @if (pendingEvents().length > 0) {
-          <ion-card class="context-card" data-testid="pending-events-inbox">
-            <ion-card-content class="ion-no-padding">
-              <div class="card-head-pad">
-                <strong>Pendientes por revisar ({{ pendingEvents().length }})</strong>
+        <!-- Link to dedicated /pending inbox -->
+        @if (openPendingCount() > 0) {
+          <ion-card class="context-card" data-testid="pending-inbox-link-card">
+            <ion-card-content class="context-row">
+              <div class="context-text">
+                <strong>{{ openPendingCount() }} pendiente(s) por revisar</strong>
+                <p>Ábrelos en la bandeja dedicada para completarlos o confirmarlos.</p>
               </div>
-              <ion-list lines="full">
-                @for (ev of pendingEvents(); track ev.id) {
-                  <ion-item button (click)="openCompleteModal(ev)" [detail]="false">
-                    <div class="bank-avatar sm" [attr.data-bank]="ev.bankCode" slot="start">
-                      {{ bankShortCode(ev.bankCode) }}
-                    </div>
-                    <ion-label>
-                      <h3>{{ ev.redactedSummary }}</h3>
-                      <p>{{ ev.bankName }} · {{ reasonLabel(ev.reason) }}</p>
-                      <ion-note class="tabular-nums">
-                        {{ formatBogotaDateTime(ev.postedAtUtcMillis) }}
-                        @if (ev.detectedAmountMinor) {
-                          · {{ formatCopMinor(ev.detectedAmountMinor) }}
-                        }
-                      </ion-note>
-                    </ion-label>
-                    <ion-button slot="end" size="small" fill="outline" (click)="$event.stopPropagation(); openCompleteModal(ev)">
-                      Revisar
-                    </ion-button>
-                  </ion-item>
-                }
-              </ion-list>
+              <ion-button
+                size="small"
+                color="warning"
+                routerLink="/pending"
+                [queryParams]="{ returnTo: '/onboarding' }"
+                data-testid="open-pending-inbox-btn"
+              >
+                Abrir
+              </ion-button>
             </ion-card-content>
           </ion-card>
         }
@@ -210,9 +213,7 @@ import {
             <ion-card-content class="context-row">
               <div class="context-text">
                 <strong>Faltan cuentas por crear</strong>
-                <p>
-                  Crea al menos una cuenta para {{ missingAccountsLabel() }}.
-                </p>
+                <p>Crea al menos una cuenta para {{ missingAccountsLabel() }}.</p>
               </div>
               <ion-button size="small" fill="outline" routerLink="/tabs/accounts">
                 Crear
@@ -221,26 +222,7 @@ import {
           </ion-card>
         }
 
-        @if (pendingTransactionsCount() > 0) {
-          <ion-card class="context-card" data-testid="pending-review-card">
-            <ion-card-content class="context-row">
-              <div class="context-text">
-                <strong>{{ pendingTransactionsCount() }} movimiento(s) por confirmar</strong>
-                <p>Revisa los movimientos pendientes en la lista común.</p>
-              </div>
-              <ion-button
-                size="small"
-                color="warning"
-                routerLink="/tabs/transactions"
-                [queryParams]="{ status: 'PENDING', resetFilters: '1' }"
-              >
-                Revisar
-              </ion-button>
-            </ion-card-content>
-          </ion-card>
-        }
-
-        <!-- Banks list with toggles (max 2 lines per bank) -->
+        <!-- Banks list with toggles -->
         <div class="grouped-card">
           <ion-list lines="full">
             @for (bank of banks(); track bank.code) {
@@ -335,6 +317,61 @@ import {
           </ion-card-content>
         </ion-card>
 
+        <!-- Local obfuscated sample-capture mode -->
+        <ion-card class="context-card" data-testid="sample-capture-card">
+          <ion-card-content>
+            <button type="button" class="diag-toggle" (click)="showSampleCapture.set(!showSampleCapture())">
+              <span class="toggle-title">
+                <ion-icon name="bug-outline"></ion-icon>
+                Modo captura de muestras (local)
+              </span>
+              <ion-icon [name]="showSampleCapture() ? 'chevron-up-outline' : 'chevron-down-outline'"></ion-icon>
+            </button>
+            @if (showSampleCapture()) {
+              <div class="sample-panel">
+                <div class="status-row">
+                  <p class="sms-hint">
+                    Solo en memoria mientras está activo. Oculta nombres, montos, teléfonos y referencias;
+                    nunca guarda ni envía datos ni captura códigos OTP.
+                  </p>
+                  <ion-toggle
+                    [checked]="sampleCaptureEnabled()"
+                    (ionChange)="onSampleCaptureToggle($event.detail.checked)"
+                    data-testid="sample-capture-toggle"
+                  ></ion-toggle>
+                </div>
+
+                @if (capturedSamples().length > 0) {
+                  <div class="sample-actions">
+                    <ion-button size="small" fill="outline" (click)="copySamples()">
+                      <ion-icon slot="start" name="copy-outline"></ion-icon>
+                      Copiar ({{ capturedSamples().length }})
+                    </ion-button>
+                    <ion-button size="small" fill="clear" color="medium" (click)="clearSamples()">
+                      <ion-icon slot="start" name="trash-outline"></ion-icon>
+                      Limpiar
+                    </ion-button>
+                  </div>
+                  @for (s of capturedSamples(); track s.id) {
+                    <div class="sample-item">
+                      <strong>{{ s.bankHint || s.packageName }} · {{ s.sourceType }}</strong>
+                      <div>Título: {{ s.titleTemplate || '—' }}</div>
+                      <div>Texto: {{ s.textTemplate || '—' }}</div>
+                      @if (s.textLinesTemplates.length > 0) {
+                        <div>Líneas: {{ s.textLinesTemplates.join(' | ') }}</div>
+                      }
+                    </div>
+                  }
+                } @else {
+                  <p class="sms-hint" style="margin-top: 8px;">
+                    {{ sampleCaptureEnabled() ? 'Esperando una notificación bancaria...' : 'Activa el interruptor para capturar plantillas ofuscadas.' }}
+                  </p>
+                }
+              </div>
+            }
+          </ion-card-content>
+        </ion-card>
+
         <!-- Collapsible diagnostics detail -->
         <ion-card class="context-card">
           <ion-card-content>
@@ -408,207 +445,6 @@ import {
           </ion-button>
         }
       </div>
-
-      <!-- Review Movement Modal -->
-      <ion-modal
-        [isOpen]="completingEvent() !== null"
-        [canDismiss]="reviewCanDismiss"
-        (didDismiss)="onReviewModalDidDismiss()"
-      >
-        <ng-template>
-          <ion-header>
-            <ion-toolbar>
-              <ion-title>Revisar movimiento</ion-title>
-              <ion-buttons slot="end">
-                <ion-button fill="clear" (click)="requestCloseReviewModal()" aria-label="Cerrar">
-                  <ion-icon slot="icon-only" name="close-outline"></ion-icon>
-                </ion-button>
-              </ion-buttons>
-            </ion-toolbar>
-          </ion-header>
-          @if (completingEvent(); as ev) {
-            <ion-content class="ion-padding">
-              @if (ev.status !== 'PENDING') {
-                <ion-card color="light">
-                  <ion-card-content>
-                    <strong>
-                      Este movimiento ya fue {{ ev.status === 'RESOLVED' ? 'registrado' : 'descartado' }}.
-                    </strong>
-                    <p>{{ ev.bankName }} · {{ ev.redactedSummary }}</p>
-                    <ion-button expand="block" fill="outline" (click)="navigateFromReviewToTransactions()">
-                      Ver movimientos
-                    </ion-button>
-                  </ion-card-content>
-                </ion-card>
-              } @else {
-                <!-- Context card with bank avatar -->
-                <div class="review-context-card">
-                  <div class="bank-avatar" [attr.data-bank]="ev.bankCode">
-                    {{ bankShortCode(ev.bankCode) }}
-                  </div>
-                  <div class="review-context-text">
-                    <strong>{{ ev.bankName }}</strong>
-                    <p>{{ ev.redactedSummary }}</p>
-                    <small>{{ formatBogotaDateTime(ev.postedAtUtcMillis) }}</small>
-                  </div>
-                </div>
-
-                <div class="review-amount-banner">
-                  <div class="review-big-amount tabular-nums" [class.missing]="!reviewAmountMinor()">
-                    {{ reviewAmountMinor() ? formatCopMinor(reviewAmountMinor()!) : amountPromptLabel() }}
-                  </div>
-                  @if (ev.senderName) {
-                    <span class="review-counterparty">Contraparte: {{ ev.senderName }}</span>
-                  }
-                </div>
-
-                @if (ev.isPossibleSelfTransfer) {
-                  <ion-card color="warning" class="status-banner">
-                    <ion-card-content>
-                      <span>Posible transferencia entre tus cuentas propias. Verifica el tipo antes de aceptar.</span>
-                    </ion-card-content>
-                  </ion-card>
-                }
-
-                <div class="grouped-card">
-                  <ion-list lines="full">
-                    <ion-item>
-                      <span slot="start" class="currency-prefix">$</span>
-                      <ion-input
-                        [label]="amountPromptLabel()"
-                        labelPlacement="stacked"
-                        type="text"
-                        inputmode="numeric"
-                        class="tabular-nums"
-                        placeholder="0"
-                        [ngModel]="completeAmount"
-                        (ngModelChange)="onReviewAmountInput($event)"
-                      ></ion-input>
-                    </ion-item>
-
-                    <ion-item>
-                      <ion-select
-                        label="Sentido y tipo"
-                        labelPlacement="stacked"
-                        okText="Aceptar"
-                        cancelText="Cancelar"
-                        [(ngModel)]="completeType"
-                        (ionChange)="onCompleteTypeChange()"
-                      >
-                        <ion-select-option value="INCOME">Entrada · Ingreso</ion-select-option>
-                        <ion-select-option value="EXPENSE">Salida · Gasto</ion-select-option>
-                        <ion-select-option value="TRANSFER">Transferencia propia</ion-select-option>
-                        <ion-select-option value="REFUND">Entrada · Devolución</ion-select-option>
-                      </ion-select>
-                    </ion-item>
-
-                    @if (accountsForCompletingBank().length === 0) {
-                      <ion-item lines="full" data-testid="missing-bank-account-warning">
-                        <ion-label class="ion-text-wrap">
-                          <p class="error-text" style="margin: 0 0 8px;">
-                            No tienes una cuenta activa de {{ ev.bankName }}. Crea una para registrar este movimiento.
-                          </p>
-                          <ion-button
-                            size="small"
-                            fill="outline"
-                            (click)="navigateFromReviewToAccounts()"
-                            data-testid="review-create-account-btn"
-                          >
-                            Crear cuenta
-                          </ion-button>
-                        </ion-label>
-                      </ion-item>
-                    } @else {
-                      <ion-item>
-                        <ion-select
-                          label="Cuenta"
-                          labelPlacement="stacked"
-                          okText="Aceptar"
-                          cancelText="Cancelar"
-                          placeholder="Selecciona una cuenta"
-                          [(ngModel)]="completeAccountId"
-                        >
-                          @for (acc of accountsForCompletingBank(); track acc.id) {
-                            <ion-select-option [value]="acc.id">
-                              {{ formatAccountLabel(acc.name, acc.bankCode) }}
-                            </ion-select-option>
-                          }
-                        </ion-select>
-                      </ion-item>
-                    }
-
-                    <ion-item>
-                      <ion-input
-                        label="Descripción"
-                        labelPlacement="stacked"
-                        type="text"
-                        placeholder="Ej. Ingreso de PERSONA"
-                        [(ngModel)]="completeDescription"
-                      ></ion-input>
-                    </ion-item>
-
-                    <ion-item button [detail]="true" (click)="categoryPickerOpen.set(true)">
-                      <ion-label>
-                        <p>Categoría (opcional)</p>
-                        <h3>{{ selectedCategoryLabel() }}</h3>
-                      </ion-label>
-                    </ion-item>
-                  </ion-list>
-                </div>
-
-                <!-- Quick chips for top 3 categories -->
-                @if (topCategories().length > 0) {
-                  <div class="quick-cat-row">
-                    @for (cat of topCategories(); track cat.id) {
-                      <ion-chip
-                        [outline]="completeCategoryId !== cat.id"
-                        (click)="completeCategoryId = cat.id"
-                      >
-                        <ion-icon [name]="cat.icon" [style.color]="cat.color"></ion-icon>
-                        <ion-label>{{ cat.name }}</ion-label>
-                      </ion-chip>
-                    }
-                  </div>
-                }
-
-                @if (completeError()) {
-                  <p class="error-text">{{ completeError() }}</p>
-                }
-              }
-            </ion-content>
-            @if (ev.status === 'PENDING') {
-              <ion-footer class="ion-padding review-footer">
-                <ion-button
-                  expand="block"
-                  color="primary"
-                  [disabled]="savingReview() || !canConfirmReview()"
-                  (click)="submitCompleteEvent()"
-                  data-testid="confirm-review-btn"
-                >
-                  {{ confirmButtonLabel() }}
-                </ion-button>
-                <div class="secondary-actions">
-                  <ion-button fill="clear" color="danger" (click)="confirmDiscardEvent(ev)">
-                    Descartar
-                  </ion-button>
-                  <ion-button fill="clear" color="medium" (click)="requestCloseReviewModal()">
-                    Cerrar
-                  </ion-button>
-                </div>
-              </ion-footer>
-            }
-          }
-        </ng-template>
-      </ion-modal>
-
-      <app-sheet-picker-modal
-        [isOpen]="categoryPickerOpen()"
-        title="Seleccionar categoría"
-        [options]="categoryPickerOptions()"
-        [selectedValue]="completeCategoryId"
-        (selected)="completeCategoryId = $event"
-        (dismissed)="categoryPickerOpen.set(false)"
-      ></app-sheet-picker-modal>
     </ion-content>
   `,
   styles: [
@@ -657,9 +493,50 @@ import {
         font-size: 12px;
         color: var(--app-text-secondary);
       }
-      .card-head-pad {
-        padding: 14px 16px 6px;
-        font-size: 14px;
+      .health-details {
+        margin-top: 12px;
+        padding-top: 10px;
+        border-top: 1px solid var(--app-border-subtle);
+      }
+      .health-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        gap: 8px;
+        color: var(--app-text-secondary);
+      }
+      .health-row strong {
+        color: var(--ion-text-color);
+      }
+      .stale-warning {
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 10px;
+        background: rgba(245, 158, 11, 0.14);
+        color: var(--ion-text-color);
+        font-size: 12px;
+      }
+      .battery-box {
+        margin-top: 10px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: var(--app-surface-subtle);
+      }
+      .battery-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+      }
+      .battery-steps {
+        margin: 6px 0 8px;
+        font-size: 12px;
+        color: var(--app-text-secondary);
+        line-height: 1.4;
       }
       .status-row {
         display: flex;
@@ -680,6 +557,7 @@ import {
         font-size: 12px;
         color: var(--app-text-secondary);
         font-weight: 400;
+        line-height: 1.35;
       }
       .sms-fields {
         margin-top: 10px;
@@ -699,6 +577,29 @@ import {
         font-weight: 600;
         color: var(--ion-text-color);
       }
+      .toggle-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .sample-panel {
+        margin-top: 10px;
+      }
+      .sample-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      .sample-item {
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 10px;
+        background: var(--app-surface-subtle);
+        font-size: 12px;
+        line-height: 1.4;
+        word-break: break-word;
+      }
       .privacy-notice {
         display: flex;
         align-items: center;
@@ -714,74 +615,6 @@ import {
       .privacy-notice p {
         margin: 0;
       }
-      .review-context-card {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 12px 14px;
-        background: var(--app-surface-subtle);
-        border-radius: 14px;
-        margin-bottom: 12px;
-      }
-      .review-context-text p {
-        margin: 2px 0;
-        font-size: 13px;
-        color: var(--ion-text-color);
-      }
-      .review-context-text small {
-        font-size: 11px;
-        color: var(--app-text-secondary);
-      }
-      .review-amount-banner {
-        text-align: center;
-        padding: 6px 8px 14px;
-      }
-      .review-counterparty {
-        display: block;
-        font-size: 13px;
-        color: var(--app-text-secondary);
-      }
-      .review-big-amount {
-        font-size: 32px;
-        font-weight: 800;
-        letter-spacing: -0.02em;
-        margin: 4px 0;
-        color: var(--ion-text-color);
-      }
-      .review-big-amount.missing {
-        font-size: 20px;
-        color: var(--app-warning);
-      }
-      .currency-prefix {
-        font-size: 16px;
-        font-weight: 700;
-        color: var(--app-text-secondary);
-        margin-top: 16px;
-        margin-right: 4px;
-      }
-      .quick-cat-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin: 4px 0 8px;
-      }
-      .quick-cat-row ion-chip {
-        margin: 0;
-      }
-      .review-footer {
-        background: var(--app-surface);
-        border-top: 1px solid var(--app-border-subtle);
-      }
-      .secondary-actions {
-        display: flex;
-        justify-content: space-between;
-        margin-top: 4px;
-      }
-      .error-text {
-        color: var(--app-expense);
-        margin: 12px 4px 0;
-        font-size: 13px;
-      }
       .unsaved-hint {
         margin: 8px 4px 0;
         font-size: 12px;
@@ -795,22 +628,10 @@ export class OnboardingPage implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly navCtrl = inject(NavController);
-  private readonly alertCtrl = inject(AlertController);
   private readonly toastCtrl = inject(ToastController);
 
   private sub?: Subscription;
   private routeSub?: Subscription;
-  private requestedEventId: string | null = null;
-  private openedFromNotification = false;
-  private forceDismissReview = false;
-  private reviewInitialSnapshot: {
-    amount: string;
-    description: string;
-    direction: TransactionDirection | '';
-    type: TransactionType | '';
-    accountId: string;
-    categoryId: string;
-  } | null = null;
   private smsInitialSnapshot = {
     enabled: false,
     smsPackage: '',
@@ -834,31 +655,20 @@ export class OnboardingPage implements OnInit, OnDestroy {
   readonly accessStatus = this.financeBridge.accessStatus;
   readonly permissionWarning = this.financeBridge.permissionWarning;
   readonly accounts = signal<Account[]>([]);
-  readonly categories = signal<Category[]>([]);
-  readonly pendingTransactionsCount = signal<number>(0);
   readonly pendingEvents = signal<PendingNotificationEvent[]>([]);
-  readonly completingEvent = signal<PendingNotificationEvent | null>(null);
-  readonly completeError = signal<string | null>(null);
-  readonly savingReview = signal<boolean>(false);
+  readonly openPendingCount = signal<number>(0);
+  readonly captureHealth = signal<CaptureHealthStatus | null>(null);
   readonly savingSms = signal<boolean>(false);
   readonly showDiagnostics = signal<boolean>(false);
+  readonly showSampleCapture = signal<boolean>(false);
+  readonly sampleCaptureEnabled = signal<boolean>(false);
+  readonly capturedSamples = signal<ObfuscatedNotificationSample[]>([]);
   readonly smsAvailableApps = signal<CajaSocialSmsConfig['availableApps']>([]);
-  readonly categoryPickerOpen = signal<boolean>(false);
 
   smsEnabled = false;
   smsPackage = '';
   smsSendersInput = '';
 
-  completeAmount = '';
-  completeDescription = '';
-  completeDirection: TransactionDirection | '' = '';
-  completeType: TransactionType | '' = '';
-  completeAccountId = '';
-  completeCategoryId = '';
-
-  readonly formatCopMinor = formatCopMinor;
-  readonly formatBogotaDateTime = formatBogotaDateTime;
-  readonly formatAccountLabel = formatAccountLabel;
   readonly bankShortCode = bankShortCode;
 
   readonly isSimulated = computed(
@@ -896,12 +706,6 @@ export class OnboardingPage implements OnInit, OnDestroy {
     return 'Sugerencias asistidas · Formatos por validar';
   });
 
-  readonly accountsForCompletingBank = computed(() => {
-    const ev = this.completingEvent();
-    if (!ev) return [];
-    return this.accounts().filter((a) => a.bankCode === ev.bankCode && !a.archived);
-  });
-
   constructor() {
     addIcons({
       notificationsOutline,
@@ -911,24 +715,10 @@ export class OnboardingPage implements OnInit, OnDestroy {
       refreshOutline,
       chevronDownOutline,
       chevronUpOutline,
-      closeOutline,
-      pricetagOutline,
-      restaurantOutline,
-      carOutline,
-      homeOutline,
-      flashOutline,
-      medkitOutline,
-      schoolOutline,
-      gameControllerOutline,
-      repeatOutline,
-      bagHandleOutline,
-      pawOutline,
-      cashOutline,
-      trendingUpOutline,
-      storefrontOutline,
-      giftOutline,
-      walletOutline,
-      ellipsisHorizontalCircleOutline,
+      batteryChargingOutline,
+      bugOutline,
+      copyOutline,
+      trashOutline,
     });
   }
 
@@ -942,9 +732,10 @@ export class OnboardingPage implements OnInit, OnDestroy {
       }
       const targetId = params.get('pendingEventId');
       if (targetId) {
-        this.requestedEventId = targetId;
-        this.openedFromNotification = true;
-        void this.tryAutoOpenRequestedEvent();
+        void this.router.navigate(['/pending'], {
+          queryParams: { pendingEventId: targetId, returnTo: this.returnTo() },
+          replaceUrl: true,
+        });
       }
     });
     await this.refreshContextData();
@@ -954,12 +745,7 @@ export class OnboardingPage implements OnInit, OnDestroy {
     }
   }
 
-  ionViewWillLeave(): void {
-    this.openedFromNotification = false;
-  }
-
   ngOnDestroy(): void {
-    this.openedFromNotification = false;
     this.sub?.unsubscribe();
     this.routeSub?.unsubscribe();
     if (typeof document !== 'undefined') {
@@ -968,7 +754,6 @@ export class OnboardingPage implements OnInit, OnDestroy {
   }
 
   onNavigateExit(): void {
-    this.openedFromNotification = false;
     void this.navCtrl.navigateBack(this.returnTo());
   }
 
@@ -976,13 +761,67 @@ export class OnboardingPage implements OnInit, OnDestroy {
     return this.pendingEvents().filter((e) => e.bankCode === code).length;
   }
 
+  lastNotificationLabel(health: CaptureHealthStatus): string {
+    if (!health.lastNotificationAtUtcMillis) return 'Aún sin eventos';
+    return formatBogotaDateTime(health.lastNotificationAtUtcMillis);
+  }
+
   async onRefreshStatus(): Promise<void> {
     await this.refreshAll();
+  }
+
+  async onOpenBatterySettings(): Promise<void> {
+    await this.financeBridge.openBatteryOptimizationSettings();
   }
 
   async onCheckboxChange(bank: BankIntegrationStatus, checked: boolean): Promise<void> {
     if (checked === bank.enabled) return;
     await this.financeBridge.toggleBank(bank);
+  }
+
+  async onSampleCaptureToggle(checked: boolean): Promise<void> {
+    const status = await this.financeBridge.setSampleCaptureEnabled(checked);
+    this.sampleCaptureEnabled.set(status.enabled);
+    this.capturedSamples.set(status.samples);
+  }
+
+  async clearSamples(): Promise<void> {
+    await this.financeBridge.clearSampleCapture();
+    this.capturedSamples.set([]);
+  }
+
+  async copySamples(): Promise<void> {
+    const payload = JSON.stringify(
+      this.capturedSamples().map((s) => ({
+        packageName: s.packageName,
+        sourceType: s.sourceType,
+        bankHint: s.bankHint,
+        titleTemplate: s.titleTemplate,
+        textTemplate: s.textTemplate,
+        subTextTemplate: s.subTextTemplate,
+        textLinesTemplates: s.textLinesTemplates,
+      })),
+      null,
+      2,
+    );
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(payload);
+      }
+      const toast = await this.toastCtrl.create({
+        message: 'Plantillas ofuscadas copiadas al portapapeles',
+        duration: 2200,
+        color: 'success',
+      });
+      await toast.present();
+    } catch {
+      const toast = await this.toastCtrl.create({
+        message: 'No se pudo copiar automáticamente',
+        duration: 2200,
+        color: 'warning',
+      });
+      await toast.present();
+    }
   }
 
   async onSmsToggle(checked: boolean): Promise<void> {
@@ -1047,10 +886,6 @@ export class OnboardingPage implements OnInit, OnDestroy {
     await this.financeBridge.requestPostNotificationsPermission();
   }
 
-  onReviewAmountInput(value: string): void {
-    this.completeAmount = formatCopInputMask(value ?? '');
-  }
-
   smsAppLabel(pkg: string): string {
     switch (pkg) {
       case 'com.google.android.apps.messaging':
@@ -1060,273 +895,6 @@ export class OnboardingPage implements OnInit, OnDestroy {
       default:
         return pkg;
     }
-  }
-
-  reviewAmountMinor(): number | null {
-    if (!this.completeAmount.trim()) return null;
-    try {
-      const val = parseCopToMinor(this.completeAmount, false);
-      return val > 0 ? val : null;
-    } catch {
-      return null;
-    }
-  }
-
-  amountPromptLabel(): string {
-    if (this.completeDirection === 'DEBIT') return '¿Cuánto enviaste?';
-    if (this.completeDirection === 'CREDIT') return '¿Cuánto recibiste?';
-    return 'Valor en COP';
-  }
-
-  confirmButtonLabel(): string {
-    const minor = this.reviewAmountMinor();
-    return minor ? `Aceptar y registrar ${formatCopMinor(minor)}` : 'Aceptar y registrar';
-  }
-
-  canConfirmReview(): boolean {
-    const minor = this.reviewAmountMinor();
-    return Boolean(minor && minor > 0 && this.completeDirection && this.completeType && this.completeAccountId);
-  }
-
-  categoriesForCompletingEvent(): Category[] {
-    if (this.completeType === 'INCOME' || this.completeType === 'REFUND') {
-      return this.categories().filter((c) => c.type === 'INCOME');
-    }
-    if (this.completeType === 'EXPENSE') {
-      return this.categories().filter((c) => c.type === 'EXPENSE');
-    }
-    return this.categories();
-  }
-
-  topCategories(): Category[] {
-    return this.categoriesForCompletingEvent().slice(0, 3);
-  }
-
-  selectedCategoryLabel(): string {
-    if (!this.completeCategoryId) return 'Sin categoría';
-    return this.categories().find((c) => c.id === this.completeCategoryId)?.name ?? 'Sin categoría';
-  }
-
-  categoryPickerOptions(): SheetPickerOption[] {
-    return [
-      { value: '', label: 'Sin categoría', icon: 'pricetag-outline', color: '#9ca3af' },
-      ...this.categoriesForCompletingEvent().map((c) => ({
-        value: c.id,
-        label: c.name,
-        icon: c.icon,
-        color: c.color,
-      })),
-    ];
-  }
-
-  isReviewDirty(): boolean {
-    const snap = this.reviewInitialSnapshot;
-    const ev = this.completingEvent();
-    if (!snap || !ev || ev.status !== 'PENDING') return false;
-    return (
-      this.completeAmount !== snap.amount ||
-      this.completeDescription !== snap.description ||
-      this.completeDirection !== snap.direction ||
-      this.completeType !== snap.type ||
-      this.completeAccountId !== snap.accountId ||
-      this.completeCategoryId !== snap.categoryId
-    );
-  }
-
-  readonly reviewCanDismiss = async (): Promise<boolean> => {
-    if (this.forceDismissReview) {
-      this.forceDismissReview = false;
-      return true;
-    }
-    if (!this.isReviewDirty()) return true;
-    return this.confirmDiscardReviewChanges();
-  };
-
-  openCompleteModal(ev: PendingNotificationEvent): void {
-    this.categoryPickerOpen.set(false);
-    this.forceDismissReview = false;
-    this.completingEvent.set(ev);
-    this.completeAmount = ev.detectedAmountMinor
-      ? formatCopInputMask(String(ev.detectedAmountMinor / 100).replace('.', ','))
-      : '';
-    this.completeDescription = ev.redactedSummary;
-    this.completeDirection = ev.detectedDirection ?? '';
-    this.completeType =
-      ev.detectedType ??
-      (ev.detectedDirection === 'CREDIT'
-        ? 'INCOME'
-        : ev.detectedDirection === 'DEBIT'
-          ? 'EXPENSE'
-          : '');
-    this.completeAccountId = ev.suggestedAccountId ?? '';
-    this.completeCategoryId = ev.suggestedCategoryId ?? '';
-    this.reviewInitialSnapshot = {
-      amount: this.completeAmount,
-      description: this.completeDescription,
-      direction: this.completeDirection,
-      type: this.completeType,
-      accountId: this.completeAccountId,
-      categoryId: this.completeCategoryId,
-    };
-    this.completeError.set(null);
-  }
-
-  async requestCloseReviewModal(): Promise<void> {
-    if (this.isReviewDirty()) {
-      const shouldDiscard = await this.confirmDiscardReviewChanges();
-      if (!shouldDiscard) return;
-    }
-    this.forceDismissReview = true;
-    this.onCloseReviewModal();
-  }
-
-  onReviewModalDidDismiss(): void {
-    this.forceDismissReview = false;
-    this.onCloseReviewModal();
-  }
-
-  onCloseReviewModal(): void {
-    this.categoryPickerOpen.set(false);
-    this.completingEvent.set(null);
-    this.reviewInitialSnapshot = null;
-    this.completeError.set(null);
-    this.openedFromNotification = false;
-  }
-
-  navigateFromReviewToTransactions(): void {
-    this.forceDismissReview = true;
-    this.onCloseReviewModal();
-    void this.navCtrl.navigateRoot('/tabs/transactions');
-  }
-
-  navigateFromReviewToAccounts(): void {
-    this.forceDismissReview = true;
-    this.onCloseReviewModal();
-    void this.navCtrl.navigateRoot('/tabs/accounts');
-  }
-
-  private async confirmDiscardReviewChanges(): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      void this.alertCtrl
-        .create({
-          header: 'Descartar cambios',
-          message: 'Tienes cambios sin guardar en este movimiento. ¿Deseas cerrar?',
-          buttons: [
-            { text: 'Seguir editando', role: 'cancel', handler: () => resolve(false) },
-            { text: 'Descartar', role: 'destructive', handler: () => resolve(true) },
-          ],
-        })
-        .then((alert) => alert.present());
-    });
-  }
-
-  onCompleteTypeChange(): void {
-    if (this.completeType === 'INCOME' || this.completeType === 'REFUND') {
-      this.completeDirection = 'CREDIT';
-    } else if (this.completeType === 'EXPENSE') {
-      this.completeDirection = 'DEBIT';
-    } else if (this.completeType === 'TRANSFER' && !this.completeDirection) {
-      this.completeDirection = this.completingEvent()?.detectedDirection ?? 'CREDIT';
-    }
-
-    if (this.completeCategoryId) {
-      const allowed = this.categoriesForCompletingEvent();
-      if (!allowed.some((c) => c.id === this.completeCategoryId)) {
-        this.completeCategoryId = '';
-      }
-    }
-  }
-
-  async submitCompleteEvent(): Promise<void> {
-    const ev = this.completingEvent();
-    if (!ev || this.savingReview()) return;
-    try {
-      this.savingReview.set(true);
-      this.completeError.set(null);
-      const amountMinor = this.reviewAmountMinor();
-      if (!amountMinor || amountMinor <= 0) {
-        throw new Error('Ingresa un valor válido mayor a cero');
-      }
-      if (!this.completeDirection || !this.completeType) {
-        throw new Error('Selecciona si fue entrada o salida');
-      }
-      if (!this.completeAccountId) {
-        throw new Error('Selecciona una cuenta activa del banco');
-      }
-
-      const result = await this.financeBridge.resolvePendingNotificationEvent({
-        id: ev.id,
-        amountMinor,
-        description: this.completeDescription.trim() || undefined,
-        direction: this.completeDirection,
-        type: this.completeType,
-        accountId: this.completeAccountId,
-        categoryId: this.completeCategoryId,
-      });
-
-      if (result.status === 'STILL_MISSING_FIELDS') {
-        this.completeError.set('Faltan datos obligatorios por completar antes de registrar.');
-        return;
-      }
-
-      const wasFromNotification = this.openedFromNotification;
-      this.forceDismissReview = true;
-      this.onCloseReviewModal();
-      await this.refreshAll();
-
-      const toast = await this.toastCtrl.create({
-        message: 'Movimiento registrado',
-        duration: 3500,
-        color: 'success',
-        buttons: [
-          {
-            text: 'Ver movimiento',
-            handler: () => {
-              void this.navCtrl.navigateRoot('/tabs/transactions');
-            },
-          },
-        ],
-      });
-      await toast.present();
-
-      if (
-        wasFromNotification &&
-        this.pendingEvents().length === 0 &&
-        this.pendingTransactionsCount() === 0 &&
-        this.missingAccountsBanks().length === 0
-      ) {
-        await this.navCtrl.navigateBack(this.returnTo());
-      }
-    } catch (err) {
-      this.completeError.set(err instanceof Error ? err.message : 'Error registrando movimiento');
-    } finally {
-      this.savingReview.set(false);
-    }
-  }
-
-  async confirmDiscardEvent(ev: PendingNotificationEvent): Promise<void> {
-    const alert = await this.alertCtrl.create({
-      header: 'Descartar movimiento',
-      message: 'Este aviso pendiente se retirará sin modificar tus saldos.',
-      buttons: [
-        { text: 'Cancelar', role: 'cancel' },
-        {
-          text: 'Descartar',
-          role: 'destructive',
-          handler: () => {
-            void this.onDismissEvent(ev);
-          },
-        },
-      ],
-    });
-    await alert.present();
-  }
-
-  async onDismissEvent(ev: PendingNotificationEvent): Promise<void> {
-    await this.financeBridge.dismissPendingNotificationEvent(ev.id);
-    this.forceDismissReview = true;
-    this.onCloseReviewModal();
-    await this.refreshAll();
   }
 
   reasonLabel(reason: string): string {
@@ -1377,46 +945,18 @@ export class OnboardingPage implements OnInit, OnDestroy {
   }
 
   private async refreshContextData(): Promise<void> {
-    const [accounts, categories, pendingTxs, pendingEvents] = await Promise.all([
+    const [accounts, pendingEvents, openPendingCount, health, sampleStatus] = await Promise.all([
       this.financeBridge.getAccounts(false),
-      this.financeBridge.getCategories(),
-      this.financeBridge.getTransactions({ status: 'PENDING' }),
       this.financeBridge.getPendingNotificationEvents(),
+      this.financeBridge.getOpenPendingCount(),
+      this.financeBridge.getCaptureHealth(),
+      this.financeBridge.getSampleCaptureStatus(),
     ]);
     this.accounts.set(accounts);
-    this.categories.set(categories);
-    this.pendingTransactionsCount.set(pendingTxs.length);
     this.pendingEvents.set(pendingEvents);
-    await this.tryAutoOpenRequestedEvent();
-  }
-
-  private async tryAutoOpenRequestedEvent(): Promise<void> {
-    if (!this.requestedEventId) return;
-    const id = this.requestedEventId;
-    const match =
-      this.pendingEvents().find((e) => e.id === id) ??
-      (await this.financeBridge.getPendingNotificationEventById(id));
-    if (!match) return;
-
-    this.requestedEventId = null;
-    this.stripPendingEventIdFromUrl();
-
-    if (this.completingEvent()?.id === match.id) {
-      return;
-    }
-    if (this.completingEvent() && this.isReviewDirty()) {
-      const shouldReplace = await this.confirmDiscardReviewChanges();
-      if (!shouldReplace) return;
-    }
-    this.openCompleteModal(match);
-  }
-
-  private stripPendingEventIdFromUrl(): void {
-    void this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: { pendingEventId: null },
-      queryParamsHandling: 'merge',
-      replaceUrl: true,
-    });
+    this.openPendingCount.set(openPendingCount);
+    this.captureHealth.set(health);
+    this.sampleCaptureEnabled.set(sampleStatus.enabled);
+    this.capturedSamples.set(sampleStatus.samples);
   }
 }

@@ -5,6 +5,7 @@ import {
   BankCode,
   BankIntegrationStatus,
   CajaSocialSmsConfig,
+  CaptureHealthStatus,
   Category,
   CategoryType,
   ClassificationRule,
@@ -14,6 +15,8 @@ import {
   CreateTransaction,
   DashboardFilters,
   DashboardSummary,
+  ExportBackupResult,
+  ImportBackupResult,
   ImportHistoryRecord,
   IntegrationStatus,
   NotificationAccessStatus,
@@ -22,6 +25,7 @@ import {
   ReconciliationRecord,
   ResolvePendingNotificationInput,
   ResolvePendingNotificationResult,
+  SampleCaptureStatus,
   StatementImportInput,
   StatementImportPreview,
   SuggestedTransfer,
@@ -105,6 +109,38 @@ export class FinanceBridgeService {
     const res = await this.bridge.requestPostNotificationsPermission();
     await this.refreshStatus();
     return res.granted;
+  }
+
+  async getCaptureHealth(): Promise<CaptureHealthStatus> {
+    return this.bridge.getCaptureHealth();
+  }
+
+  async openBatteryOptimizationSettings(): Promise<void> {
+    await this.bridge.openBatteryOptimizationSettings();
+  }
+
+  async getSampleCaptureStatus(): Promise<SampleCaptureStatus> {
+    return this.bridge.getSampleCaptureStatus();
+  }
+
+  async setSampleCaptureEnabled(enabled: boolean): Promise<SampleCaptureStatus> {
+    return this.bridge.setSampleCaptureEnabled({ enabled });
+  }
+
+  async clearSampleCapture(): Promise<void> {
+    await this.bridge.clearSampleCapture();
+  }
+
+  async exportEncryptedBackup(passphrase: string): Promise<ExportBackupResult> {
+    return this.bridge.exportEncryptedBackup({ passphrase });
+  }
+
+  async importEncryptedBackup(passphrase: string): Promise<ImportBackupResult> {
+    const res = await this.bridge.importEncryptedBackup({ passphrase });
+    if (res.ok) {
+      this.transactionsChangedSubject.next();
+    }
+    return res;
   }
 
   async getPendingNotificationEvents(): Promise<PendingNotificationEvent[]> {

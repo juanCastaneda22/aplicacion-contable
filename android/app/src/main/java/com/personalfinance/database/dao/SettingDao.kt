@@ -8,6 +8,9 @@ import com.personalfinance.database.entities.SettingEntity
 
 @Dao
 interface SettingDao {
+    @Query("SELECT * FROM settings ORDER BY `key` ASC")
+    fun getAll(): List<SettingEntity>
+
     @Query("SELECT * FROM settings WHERE `key` = :key LIMIT 1")
     fun getByKey(key: String): SettingEntity?
 

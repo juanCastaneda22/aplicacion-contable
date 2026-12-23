@@ -15,11 +15,35 @@ interface PendingNotificationEventDao {
     @Update
     fun update(event: PendingNotificationEventEntity)
 
+    @Query("SELECT * FROM pending_notification_events ORDER BY posted_at_utc_millis DESC")
+    fun getAll(): List<PendingNotificationEventEntity>
+
     @Query("SELECT * FROM pending_notification_events WHERE id = :id")
     fun getById(id: String): PendingNotificationEventEntity?
 
     @Query("SELECT * FROM pending_notification_events WHERE status = 'PENDING' ORDER BY posted_at_utc_millis DESC")
     fun getPending(): List<PendingNotificationEventEntity>
+
+    @Query(
+        """
+        SELECT * FROM pending_notification_events
+        WHERE status = 'PENDING'
+          AND bank_code = :bankCode
+          AND detected_amount_minor = :amountMinor
+          AND (
+            (:reference IS NOT NULL AND :reference != '' AND LOWER(reference) = LOWER(:reference))
+            OR posted_at_utc_millis BETWEEN :fromUtcMillis AND :toUtcMillis
+          )
+        ORDER BY posted_at_utc_millis DESC
+        """,
+    )
+    fun findPendingDuplicates(
+        bankCode: String,
+        amountMinor: Long,
+        fromUtcMillis: Long,
+        toUtcMillis: Long,
+        reference: String?,
+    ): List<PendingNotificationEventEntity>
 
     @Query("SELECT COUNT(*) FROM pending_notification_events WHERE status = 'PENDING'")
     fun countPending(): Int
