@@ -27,11 +27,6 @@ export const routes: Routes = [
       import('./features/reconciliation/reconciliation.page').then((m) => m.ReconciliationPage),
   },
   {
-    path: 'dashboard',
-    redirectTo: 'tabs/dashboard',
-    pathMatch: 'full',
-  },
-  {
     path: 'tabs',
     loadComponent: () => import('./features/tabs/tabs.page').then((m) => m.TabsPage),
     children: [

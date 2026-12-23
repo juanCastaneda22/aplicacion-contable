@@ -4,6 +4,7 @@ import {
   Account,
   BankCode,
   BankIntegrationStatus,
+  CajaSocialSmsConfig,
   Category,
   CategoryType,
   ClassificationRule,
@@ -42,7 +43,9 @@ export class FinanceBridgeService {
   private readonly bridge = inject(FINANCE_BRIDGE_TOKEN);
   private readonly transactionsChangedSubject = new Subject<void>();
   private readonly openPendingEventSubject = new Subject<string>();
+  private readonly backPressedSubject = new Subject<void>();
   private listenerInitialized = false;
+  private listenerInitPromise: Promise<void> | null = null;
 
   readonly accessStatus = signal<NotificationAccessStatus>({ granted: false, connected: false });
   readonly integrationStatus = signal<IntegrationStatus>({ banks: [] });
@@ -50,18 +53,30 @@ export class FinanceBridgeService {
   readonly permissionWarning = signal<boolean>(false);
   readonly transactionsChanged$ = this.transactionsChangedSubject.asObservable();
   readonly openPendingEvent$ = this.openPendingEventSubject.asObservable();
+  readonly backPressed$ = this.backPressedSubject.asObservable();
 
   async initialize(): Promise<void> {
     if (!this.listenerInitialized) {
-      this.listenerInitialized = true;
-      await this.bridge.addListener('transactionsChanged', () => {
-        this.transactionsChangedSubject.next();
-      });
-      await this.bridge.addListener('openPendingEvent', (data) => {
-        if (data?.eventId) {
-          this.openPendingEventSubject.next(data.eventId);
-        }
-      });
+      if (!this.listenerInitPromise) {
+        this.listenerInitPromise = (async () => {
+          await this.bridge.addListener('transactionsChanged', () => {
+            this.transactionsChangedSubject.next();
+          });
+          await this.bridge.addListener('openPendingEvent', (data) => {
+            if (data?.eventId) {
+              this.openPendingEventSubject.next(data.eventId);
+            }
+          });
+          await this.bridge.addListener('backPressed', () => {
+            this.backPressedSubject.next();
+          });
+          this.listenerInitialized = true;
+        })().catch((err) => {
+          this.listenerInitPromise = null;
+          throw err;
+        });
+      }
+      await this.listenerInitPromise;
     }
     await this.refreshStatus();
   }
@@ -96,6 +111,26 @@ export class FinanceBridgeService {
     return (await this.bridge.getPendingNotificationEvents()).events;
   }
 
+  async getPendingNotificationEventById(id: string): Promise<PendingNotificationEvent | null> {
+    return (await this.bridge.getPendingNotificationEventById({ id })).event;
+  }
+
+  async getOpenPendingCount(): Promise<number> {
+    return (await this.bridge.getOpenPendingCount()).count;
+  }
+
+  async getCajaSocialSmsConfig(): Promise<CajaSocialSmsConfig> {
+    return this.bridge.getCajaSocialSmsConfig();
+  }
+
+  async setCajaSocialSmsConfig(input: {
+    enabled: boolean;
+    smsPackage: string;
+    senders: string[];
+  }): Promise<CajaSocialSmsConfig> {
+    return this.bridge.setCajaSocialSmsConfig(input);
+  }
+
   async resolvePendingNotificationEvent(
     input: ResolvePendingNotificationInput,
   ): Promise<ResolvePendingNotificationResult> {
@@ -109,6 +144,10 @@ export class FinanceBridgeService {
   async consumePendingLaunchEvent(): Promise<string | null> {
     const res = await this.bridge.consumePendingLaunchEvent();
     return res?.eventId ?? null;
+  }
+
+  async moveAppToBackground(): Promise<{ ok: boolean }> {
+    return this.bridge.moveAppToBackground();
   }
 
   async toggleBank(bank: BankIntegrationStatus): Promise<void> {

@@ -56,10 +56,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Package visibility for verified Colombian banking apps (Android 11+) -->
+    <!-- Package visibility for verified Colombian banking & SMS apps (Android 11+) -->
     <queries>
         <package android:name="com.nequi.MobileApp" />
         <package android:name="com.nu.production" />
         <package android:name="com.bcs.retail" />
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="com.samsung.android.messaging" />
     </queries>
 </manifest>

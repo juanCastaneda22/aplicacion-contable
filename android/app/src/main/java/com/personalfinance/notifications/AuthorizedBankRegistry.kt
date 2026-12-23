@@ -23,6 +23,8 @@ class AuthorizedBankRegistry(
 
     fun isPackageVerified(packageName: String): Boolean = verifiedPackages.containsKey(packageName)
 
+    fun isSmsPackage(packageName: String): Boolean = DEFAULT_SMS_PACKAGES.contains(packageName)
+
     fun isBankEnabled(bankCode: BankCode): Boolean = enabledBanksProvider().contains(bankCode)
 
     fun isBankVerified(bankCode: BankCode): Boolean = verifiedPackages.values.contains(bankCode)
@@ -43,6 +45,9 @@ class AuthorizedBankRegistry(
     companion object {
         private const val PREFS_NAME = "personal_finance_prefs"
         private const val KEY_ENABLED_BANKS = "enabled_banks"
+        private const val KEY_CS_SMS_ENABLED = "caja_social_sms_enabled"
+        private const val KEY_CS_SMS_APP = "caja_social_sms_app"
+        private const val KEY_CS_SMS_SENDERS = "caja_social_sms_senders"
 
         /**
          * Official Google Play package IDs verified against public Play Store listings:
@@ -56,6 +61,16 @@ class AuthorizedBankRegistry(
             "com.nequi.MobileApp" to BankCode.NEQUI,
             "com.nu.production" to BankCode.NU,
             "com.bcs.retail" to BankCode.CAJA_SOCIAL,
+        )
+
+        /**
+         * Messaging (SMS) app packages verified installed on device RF8X10FWKNB (Android 17).
+         * Notifications from these packages are NEVER treated as bank apps directly;
+         * they are routed exclusively through strict validated-sender SMS parsers.
+         */
+        val DEFAULT_SMS_PACKAGES: Set<String> = setOf(
+            "com.google.android.apps.messaging",
+            "com.samsung.android.messaging",
         )
 
         fun defaultPackagesForBank(bankCode: BankCode): Set<String> =
@@ -77,6 +92,49 @@ class AuthorizedBankRegistry(
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
                 .putStringSet(KEY_ENABLED_BANKS, banks.map { it.name }.toSet())
+                .apply()
+        }
+
+        fun isCajaSocialSmsEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_CS_SMS_ENABLED, false)
+
+        fun setCajaSocialSmsEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_CS_SMS_ENABLED, enabled)
+                .apply()
+        }
+
+        fun loadCajaSocialSmsApp(context: Context): String =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CS_SMS_APP, "")
+                .orEmpty()
+                .trim()
+
+        fun saveCajaSocialSmsApp(context: Context, packageName: String) {
+            val clean = packageName.trim()
+            if (clean.isNotEmpty() && !DEFAULT_SMS_PACKAGES.contains(clean)) {
+                throw IllegalArgumentException("Unsupported messaging package: $clean")
+            }
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CS_SMS_APP, clean)
+                .apply()
+        }
+
+        fun loadCajaSocialSmsSenders(context: Context): Set<String> {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_CS_SMS_SENDERS, emptySet())
+                ?: emptySet()
+            return raw.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
+
+        fun saveCajaSocialSmsSenders(context: Context, senders: Set<String>) {
+            val clean = senders.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(KEY_CS_SMS_SENDERS, clean)
                 .apply()
         }
 

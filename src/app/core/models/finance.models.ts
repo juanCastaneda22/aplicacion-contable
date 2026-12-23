@@ -39,6 +39,8 @@ export interface PendingNotificationEvent {
   notificationId: number;
   postedAtUtcMillis: number;
   missingFields: ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[];
+  senderName?: string | null;
+  isPossibleSelfTransfer?: boolean;
 }
 
 export interface ResolvePendingNotificationInput {
@@ -56,6 +58,19 @@ export interface ResolvePendingNotificationResult {
   transactionId?: string;
   event: PendingNotificationEvent;
   missingFields?: ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[];
+}
+
+export interface SmsAppOption {
+  packageName: string;
+  installed: boolean;
+}
+
+export interface CajaSocialSmsConfig {
+  enabled: boolean;
+  smsPackage: string;
+  senders: string[];
+  availableApps: SmsAppOption[];
+  formatValidated: boolean;
 }
 
 export interface BankIntegrationStatus {

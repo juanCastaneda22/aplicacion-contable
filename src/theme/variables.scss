@@ -14,9 +14,98 @@
   --ion-color-secondary-tint: #3460dc;
 
   --ion-color-success: #15803d;
-  --ion-color-warning: #b45309;
-  --ion-color-danger: #b91c1c;
+  --ion-color-success-rgb: 21, 128, 61;
+  --ion-color-success-contrast: #ffffff;
+  --ion-color-success-contrast-rgb: 255, 255, 255;
+  --ion-color-success-shade: #127136;
+  --ion-color-success-tint: #2c8d50;
 
-  --ion-background-color: #f4f5f8;
+  --ion-color-warning: #d97706;
+  --ion-color-warning-rgb: 217, 119, 6;
+  --ion-color-warning-contrast: #ffffff;
+  --ion-color-warning-contrast-rgb: 255, 255, 255;
+  --ion-color-warning-shade: #bf6905;
+  --ion-color-warning-tint: #dd851f;
+
+  --ion-color-danger: #dc2626;
+  --ion-color-danger-rgb: 220, 38, 38;
+  --ion-color-danger-contrast: #ffffff;
+  --ion-color-danger-contrast-rgb: 255, 255, 255;
+  --ion-color-danger-shade: #c22121;
+  --ion-color-danger-tint: #e03c3c;
+
+  --ion-background-color: #f6f7f9;
+  --ion-background-color-rgb: 246, 247, 249;
   --ion-text-color: #111827;
+  --ion-text-color-rgb: 17, 24, 39;
+
+  --ion-card-background: #ffffff;
+  --ion-item-background: #ffffff;
+  --ion-toolbar-background: #f6f7f9;
+  --ion-tab-bar-background: #ffffff;
+  --ion-border-color: #e5e7eb;
+
+  /* App semantic fintech tokens */
+  --app-surface: #ffffff;
+  --app-surface-subtle: #f0f2f5;
+  --app-border-subtle: #e5e7eb;
+  --app-text-secondary: #6b7280;
+  --app-income: #15803d;
+  --app-income-soft: rgba(21, 128, 61, 0.12);
+  --app-expense: #dc2626;
+  --app-expense-soft: rgba(220, 38, 38, 0.12);
+  --app-warning: #d97706;
+  --app-warning-soft: rgba(217, 119, 6, 0.14);
+  --app-primary-soft: rgba(15, 118, 110, 0.12);
+  --app-hero-gradient: linear-gradient(135deg, #0f766e 0%, #0d9488 100%);
+  --app-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.ion-palette-dark {
+  --ion-color-primary: #14b8a6;
+  --ion-color-primary-rgb: 20, 184, 166;
+  --ion-color-primary-contrast: #06211e;
+  --ion-color-primary-contrast-rgb: 6, 33, 30;
+  --ion-color-primary-shade: #12a292;
+  --ion-color-primary-tint: #2cbfaf;
+
+  --ion-color-success: #34d399;
+  --ion-color-success-rgb: 52, 211, 153;
+  --ion-color-success-contrast: #062419;
+  --ion-color-success-contrast-rgb: 6, 36, 25;
+
+  --ion-color-warning: #fbbf24;
+  --ion-color-warning-rgb: 251, 191, 36;
+  --ion-color-warning-contrast: #241902;
+  --ion-color-warning-contrast-rgb: 36, 25, 2;
+
+  --ion-color-danger: #f87171;
+  --ion-color-danger-rgb: 248, 113, 113;
+  --ion-color-danger-contrast: #290a0a;
+  --ion-color-danger-contrast-rgb: 41, 10, 10;
+
+  --ion-background-color: #0f1419;
+  --ion-background-color-rgb: 15, 20, 25;
+  --ion-text-color: #f3f4f6;
+  --ion-text-color-rgb: 243, 244, 246;
+
+  --ion-card-background: #171e26;
+  --ion-item-background: #171e26;
+  --ion-toolbar-background: #0f1419;
+  --ion-tab-bar-background: #171e26;
+  --ion-border-color: #2a3441;
+
+  --app-surface: #171e26;
+  --app-surface-subtle: #1f2933;
+  --app-border-subtle: #2a3441;
+  --app-text-secondary: #9ca3af;
+  --app-income: #34d399;
+  --app-income-soft: rgba(52, 211, 153, 0.16);
+  --app-expense: #f87171;
+  --app-expense-soft: rgba(248, 113, 113, 0.16);
+  --app-warning: #fbbf24;
+  --app-warning-soft: rgba(251, 191, 36, 0.16);
+  --app-primary-soft: rgba(20, 184, 166, 0.18);
+  --app-hero-gradient: linear-gradient(135deg, #0f766e 0%, #115e59 100%);
+  --app-card-shadow: none;
 }
