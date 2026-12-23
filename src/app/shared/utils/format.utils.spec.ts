@@ -1,4 +1,16 @@
-import { formatCopMinor, monthBoundsUtc, parseCopToMinor } from './format.utils';
+import { PluralEsPipe } from '../pipes/plural-es.pipe';
+import {
+  accountDisplayLabel,
+  cleanTransactionTitle,
+  formatAccountLabel,
+  formatCompactCop,
+  formatCopInputMask,
+  formatCopMinor,
+  monthBoundsUtc,
+  parseCopToMinor,
+  priorityLabel,
+  sourceTypeLabel,
+} from './format.utils';
 
 describe('format.utils', () => {
   it('formats COP minor integer units accurately', () => {
@@ -21,5 +33,38 @@ describe('format.utils', () => {
     const bounds = monthBoundsUtc(2026, 11); // December 2026
     expect(new Date(bounds.fromUtcMillis).toISOString()).toBe('2026-12-01T05:00:00.000Z');
     expect(new Date(bounds.toUtcMillis).toISOString()).toBe('2027-01-01T04:59:59.999Z');
+  });
+
+  it('translates NOTIFICATION_ASSISTED and avoids repeating bank name', () => {
+    expect(sourceTypeLabel('NOTIFICATION_ASSISTED')).toBe('Notificación asistida');
+    expect(sourceTypeLabel('SMS_ASSISTED')).toBe('SMS asistido');
+    expect(accountDisplayLabel('Nequi', 'NEQUI')).toBe('Nequi');
+    expect(formatAccountLabel('Cuenta Nómina', 'CAJA_SOCIAL')).toBe('Cuenta Nómina · Banco Caja Social');
+  });
+
+  it('cleans verbose bank notification titles', () => {
+    expect(cleanTransactionTitle('Tu plata llegó con éxito 💜 | Envío exitoso, la plata ya está en el Nequi destino', 'NEQUI'))
+      .toBe('Envío por Nequi');
+    expect(cleanTransactionTitle('Envío | Juan Pérez te envió 150000, ¡lo mejor!', 'NEQUI'))
+      .toBe('Ingreso de Juan Pérez');
+    expect(cleanTransactionTitle('', 'NU')).toBe('Movimiento Nu');
+  });
+
+  it('formats live COP input mask, compact axis ticks, and priority labels', () => {
+    expect(formatCopInputMask('50000')).toBe('50.000');
+    expect(formatCopInputMask('12500,5')).toBe('12.500,5');
+    expect(formatCompactCop(0)).toBe('$0');
+    expect(formatCompactCop(500_000)).toBe('$500k');
+    expect(formatCompactCop(1_500_000)).toBe('$1,5M');
+    expect(priorityLabel(100)).toBe('Alta');
+    expect(priorityLabel(85)).toBe('Media');
+    expect(priorityLabel(50)).toBe('Baja');
+  });
+
+  it('pluralizes Spanish labels correctly via PluralEsPipe', () => {
+    const pipe = new PluralEsPipe();
+    expect(pipe.transform(0, 'movimiento', 'movimientos')).toBe('Sin movimientos');
+    expect(pipe.transform(1, 'movimiento', 'movimientos')).toBe('1 movimiento');
+    expect(pipe.transform(6, 'movimiento', 'movimientos')).toBe('6 movimientos');
   });
 });

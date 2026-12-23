@@ -3,4 +3,236 @@ body {
   height: 100%;
   background: var(--ion-background-color);
   color: var(--ion-text-color);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Header & Typography Hierarchy */
+ion-header {
+  box-shadow: none !important;
+}
+
+ion-header::after {
+  display: none !important;
+}
+
+ion-toolbar {
+  --border-width: 0 0 1px 0;
+  --border-color: var(--app-border-subtle);
+}
+
+ion-title {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* Cards */
+ion-card {
+  background: var(--app-surface);
+  color: var(--ion-text-color);
+  border: 1px solid var(--app-border-subtle);
+  border-radius: 16px;
+  box-shadow: var(--app-card-shadow);
+  margin: 0 0 12px 0;
+}
+
+ion-card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ion-text-color);
+}
+
+/* Buttons */
+ion-button {
+  text-transform: none;
+  font-weight: 600;
+  letter-spacing: 0;
+  --border-radius: 12px;
+}
+
+ion-button[expand='block'] {
+  min-height: 48px;
+}
+
+/* Lists & Items */
+ion-list {
+  background: transparent;
+}
+
+ion-item {
+  --border-color: var(--app-border-subtle);
+  --color: var(--ion-text-color);
+}
+
+ion-item h2,
+ion-item h3 {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ion-text-color);
+}
+
+ion-item p,
+ion-item ion-note {
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+/* Searchbar */
+ion-searchbar {
+  --background: var(--app-surface-subtle);
+  --color: var(--ion-text-color);
+  --placeholder-color: var(--app-text-secondary);
+  --icon-color: var(--app-text-secondary);
+  --border-radius: 12px;
+  --box-shadow: none;
+  padding: 6px 12px;
+}
+
+/* Segments */
+ion-segment {
+  --background: var(--app-surface-subtle);
+  border-radius: 12px;
+  padding: 3px;
+}
+
+ion-segment-button {
+  text-transform: none;
+  font-weight: 600;
+  font-size: 14px;
+  --border-radius: 10px;
+  --indicator-color: var(--app-surface);
+  --color: var(--app-text-secondary);
+  --color-checked: var(--ion-text-color);
+}
+
+/* Tab bar */
+ion-tab-bar {
+  --background: var(--app-surface);
+  --border: 1px solid var(--app-border-subtle);
+  box-shadow: none;
+  height: 60px;
+}
+
+ion-tab-button {
+  --color: var(--app-text-secondary);
+  --color-selected: var(--ion-color-primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* Shared Bank Avatars */
+.bank-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 13px;
+  color: #ffffff;
+  background: var(--ion-color-primary);
+  flex-shrink: 0;
+}
+
+.bank-avatar[data-bank='NEQUI'] {
+  background: #db2777;
+}
+
+.bank-avatar[data-bank='NU'] {
+  background: #7c3aed;
+}
+
+.bank-avatar[data-bank='CAJA_SOCIAL'] {
+  background: #1d4ed8;
+}
+
+.bank-avatar.sm {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 11px;
+}
+
+/* Utility pill */
+.pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--app-surface-subtle);
+  color: var(--app-text-secondary);
+}
+
+.pill-badge.income {
+  background: var(--app-income-soft);
+  color: var(--app-income);
+}
+
+.pill-badge.expense {
+  background: var(--app-expense-soft);
+  color: var(--app-expense);
+}
+
+.pill-badge.warning {
+  background: var(--app-warning-soft);
+  color: var(--app-warning);
+}
+
+.pill-badge.primary {
+  background: var(--app-primary-soft);
+  color: var(--ion-color-primary);
+}
+
+/* Soft info banner */
+.info-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--app-primary-soft);
+  color: var(--ion-text-color);
+  font-size: 13px;
+  line-height: 1.45;
+  margin-bottom: 12px;
+}
+
+.info-banner ion-icon {
+  font-size: 20px;
+  color: var(--ion-color-primary);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* Grouped card list */
+.grouped-card {
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--app-border-subtle);
+  background: var(--app-surface);
+  box-shadow: var(--app-card-shadow);
+  margin-bottom: 12px;
+}
+
+.grouped-card ion-list {
+  padding: 0;
+}
+
+.grouped-card ion-item:last-child {
+  --border-width: 0;
+}
+
+/* Sheet Modal styling */
+ion-modal.sheet-picker {
+  --border-radius: 20px 20px 0 0;
+  --background: var(--app-surface);
 }

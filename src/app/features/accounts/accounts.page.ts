@@ -2,11 +2,11 @@ import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  ActionSheetController,
+  AlertController,
   IonBadge,
   IonButton,
   IonButtons,
-  IonCard,
-  IonCardContent,
   IonContent,
   IonHeader,
   IonIcon,
@@ -16,21 +16,35 @@ import {
   IonList,
   IonModal,
   IonNote,
-  IonSelect,
-  IonSelectOption,
   IonTitle,
   IonToggle,
   IonToolbar,
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
-import { addOutline, archiveOutline, createOutline, refreshOutline } from 'ionicons/icons';
+import {
+  addOutline,
+  archiveOutline,
+  closeOutline,
+  createOutline,
+  ellipsisVerticalOutline,
+  refreshOutline,
+  walletOutline,
+} from 'ionicons/icons';
 import { Subscription } from 'rxjs';
 import { Account, AccountType, BankCode } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
+import { EmptyStateComponent } from '../../shared/components/empty-state.component';
+import {
+  SheetPickerModalComponent,
+  SheetPickerOption,
+} from '../../shared/components/sheet-picker-modal.component';
 import {
   accountTypeLabel,
   bankLabel,
+  bankShortCode,
+  formatAccountLabel,
   formatBogotaDate,
+  formatCopInputMask,
   formatCopMinor,
   parseCopToMinor,
   toDateInputValue,
@@ -42,6 +56,8 @@ import {
   imports: [
     CommonModule,
     FormsModule,
+    EmptyStateComponent,
+    SheetPickerModalComponent,
     IonHeader,
     IonToolbar,
     IonTitle,
@@ -49,8 +65,6 @@ import {
     IonButton,
     IonIcon,
     IonContent,
-    IonCard,
-    IonCardContent,
     IonList,
     IonItem,
     IonLabel,
@@ -59,15 +73,20 @@ import {
     IonNote,
     IonModal,
     IonInput,
-    IonSelect,
-    IonSelectOption,
   ],
   template: `
     <ion-header>
       <ion-toolbar>
         <ion-title>Mis cuentas</ion-title>
         <ion-buttons slot="end">
-          <ion-button (click)="openCreate()" data-testid="add-account-btn">
+          <ion-button
+            fill="solid"
+            color="primary"
+            size="small"
+            class="new-pill-btn"
+            (click)="openCreate()"
+            data-testid="add-account-btn"
+          >
             <ion-icon slot="start" name="add-outline"></ion-icon>
             Nueva
           </ion-button>
@@ -76,62 +95,70 @@ import {
     </ion-header>
 
     <ion-content class="ion-padding">
-      <div class="controls-row">
-        <ion-toggle
-          [checked]="showArchived()"
-          (ionChange)="onToggleArchived($event.detail.checked)"
-        >
-          Mostrar archivadas
-        </ion-toggle>
-      </div>
+      <div class="page-wrap">
+        <div class="controls-row">
+          <ion-toggle
+            [checked]="showArchived()"
+            (ionChange)="onToggleArchived($event.detail.checked)"
+          >
+            Mostrar archivadas
+          </ion-toggle>
+        </div>
 
-      @if (accounts().length === 0) {
-        <ion-card>
-          <ion-card-content class="empty-state">
-            <p>Aún no has registrado cuentas bancarias.</p>
-            <ion-button (click)="openCreate()">Crear primera cuenta</ion-button>
-          </ion-card-content>
-        </ion-card>
-      } @else {
-        <ion-list lines="full" class="accounts-list">
-          @for (acc of accounts(); track acc.id) {
-            <ion-item [class.archived]="acc.archived">
-              <div class="bank-badge" [attr.data-bank]="acc.bankCode" slot="start">
-                {{ bankShort(acc.bankCode) }}
-              </div>
-              <ion-label>
-                <h2>
-                  {{ acc.name }}
-                  @if (acc.archived) {
-                    <ion-badge color="medium">Archivada</ion-badge>
-                  }
-                </h2>
-                <p>{{ bankLabel(acc.bankCode) }} · {{ accountTypeLabel(acc.type) }}</p>
-                <ion-note>Corte: {{ formatBogotaDate(acc.cutoffDate) }}</ion-note>
-              </ion-label>
-              <div slot="end" class="balance-col">
-                <strong [class.debt]="acc.type === 'CREDIT_CARD'">
-                  {{ formatCopMinor(acc.currentBalanceMinor) }}
-                </strong>
-                <small>
-                  {{ acc.type === 'CREDIT_CARD' ? 'Saldo de deuda registrado' : 'Saldo registrado' }}
-                </small>
-                <div class="row-actions">
-                  <ion-button fill="clear" size="small" (click)="openEdit(acc)">
-                    <ion-icon slot="icon-only" name="create-outline"></ion-icon>
+        @if (accounts().length === 0) {
+          <div class="grouped-card">
+            <app-empty-state
+              icon="wallet-outline"
+              title="Aún no tienes cuentas"
+              description="Registra tus cuentas bancarias para llevar tus saldos y movimientos."
+              actionLabel="Crear primera cuenta"
+              (actionClick)="openCreate()"
+            ></app-empty-state>
+          </div>
+        } @else {
+          <div class="grouped-card">
+            <ion-list lines="full">
+              @for (acc of accounts(); track acc.id) {
+                <ion-item button [detail]="false" [class.archived]="acc.archived" (click)="openAccountMenu(acc)">
+                  <div class="bank-avatar" [attr.data-bank]="acc.bankCode" slot="start">
+                    {{ bankShortCode(acc.bankCode) }}
+                  </div>
+                  <ion-label>
+                    <h2 class="acc-title-row">
+                      <span>{{ acc.name }}</span>
+                      @if (acc.archived) {
+                        <ion-badge color="medium">Archivada</ion-badge>
+                      }
+                    </h2>
+                    <p>
+                      {{ formatAccountLabel(acc.name, acc.bankCode) === acc.name ? accountTypeLabel(acc.type) : bankLabel(acc.bankCode) + ' · ' + accountTypeLabel(acc.type) }}
+                    </p>
+                    <ion-note>Corte: {{ formatBogotaDate(acc.cutoffDate) }}</ion-note>
+                  </ion-label>
+                  <div slot="end" class="balance-col">
+                    <strong class="tabular-nums" [class.debt]="acc.type === 'CREDIT_CARD'">
+                      {{ formatCopMinor(acc.currentBalanceMinor) }}
+                    </strong>
+                    @if (acc.type === 'CREDIT_CARD') {
+                      <small class="debt">Deuda</small>
+                    }
+                  </div>
+                  <ion-button
+                    slot="end"
+                    fill="clear"
+                    size="small"
+                    class="more-btn"
+                    (click)="$event.stopPropagation(); openAccountMenu(acc)"
+                    aria-label="Opciones de cuenta"
+                  >
+                    <ion-icon slot="icon-only" name="ellipsis-vertical-outline"></ion-icon>
                   </ion-button>
-                  <ion-button fill="clear" size="small" color="medium" (click)="onToggleArchive(acc)">
-                    <ion-icon
-                      slot="icon-only"
-                      [name]="acc.archived ? 'refresh-outline' : 'archive-outline'"
-                    ></ion-icon>
-                  </ion-button>
-                </div>
-              </div>
-            </ion-item>
-          }
-        </ion-list>
-      }
+                </ion-item>
+              }
+            </ion-list>
+          </div>
+        }
+      </div>
 
       <ion-modal [isOpen]="modalOpen()" (didDismiss)="modalOpen.set(false)">
         <ng-template>
@@ -139,50 +166,61 @@ import {
             <ion-toolbar>
               <ion-title>{{ editingId() ? 'Editar cuenta' : 'Nueva cuenta' }}</ion-title>
               <ion-buttons slot="end">
-                <ion-button (click)="modalOpen.set(false)">Cerrar</ion-button>
+                <ion-button fill="clear" (click)="modalOpen.set(false)" aria-label="Cerrar">
+                  <ion-icon slot="icon-only" name="close-outline"></ion-icon>
+                </ion-button>
               </ion-buttons>
             </ion-toolbar>
           </ion-header>
           <ion-content class="ion-padding">
-            <ion-item>
-              <ion-select label="Banco" labelPlacement="stacked" [(ngModel)]="formBank">
-                <ion-select-option value="NEQUI">Nequi</ion-select-option>
-                <ion-select-option value="NU">Nu</ion-select-option>
-                <ion-select-option value="CAJA_SOCIAL">Banco Caja Social</ion-select-option>
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-select label="Tipo de producto" labelPlacement="stacked" [(ngModel)]="formType">
-                <ion-select-option value="SAVINGS">Cuenta de ahorros</ion-select-option>
-                <ion-select-option value="DEPOSIT">Depósito personal</ion-select-option>
-                <ion-select-option value="CREDIT_CARD">Tarjeta de crédito</ion-select-option>
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-input
-                label="Nombre de la cuenta"
-                labelPlacement="stacked"
-                placeholder="Ej. Cuenta Nu"
-                [(ngModel)]="formName"
-              ></ion-input>
-            </ion-item>
-            <ion-item>
-              <ion-input
-                label="Saldo inicial (COP)"
-                labelPlacement="stacked"
-                type="text"
-                placeholder="Ej. 850000"
-                [(ngModel)]="formInitialBalance"
-              ></ion-input>
-            </ion-item>
-            <ion-item>
-              <ion-input
-                label="Fecha de corte"
-                labelPlacement="stacked"
-                type="date"
-                [(ngModel)]="formCutoffDate"
-              ></ion-input>
-            </ion-item>
+            <div class="grouped-card">
+              <ion-list lines="full">
+                <ion-item button [detail]="true" (click)="bankPickerOpen.set(true)">
+                  <div class="bank-avatar sm" [attr.data-bank]="formBank" slot="start">
+                    {{ bankShortCode(formBank) }}
+                  </div>
+                  <ion-label>
+                    <p>Banco</p>
+                    <h3>{{ bankLabel(formBank) }}</h3>
+                  </ion-label>
+                </ion-item>
+                <ion-item button [detail]="true" (click)="typePickerOpen.set(true)">
+                  <ion-label>
+                    <p>Tipo de producto</p>
+                    <h3>{{ accountTypeLabel(formType) }}</h3>
+                  </ion-label>
+                </ion-item>
+                <ion-item>
+                  <ion-input
+                    label="Nombre de la cuenta"
+                    labelPlacement="stacked"
+                    placeholder="Ej. Cuenta Nu"
+                    [(ngModel)]="formName"
+                  ></ion-input>
+                </ion-item>
+                <ion-item>
+                  <span slot="start" class="currency-prefix">$</span>
+                  <ion-input
+                    label="Saldo inicial (COP)"
+                    labelPlacement="stacked"
+                    type="text"
+                    inputmode="numeric"
+                    class="tabular-nums"
+                    placeholder="0"
+                    [ngModel]="formInitialBalance"
+                    (ngModelChange)="onBalanceInput($event)"
+                  ></ion-input>
+                </ion-item>
+                <ion-item>
+                  <ion-input
+                    label="Fecha de corte"
+                    labelPlacement="stacked"
+                    type="date"
+                    [(ngModel)]="formCutoffDate"
+                  ></ion-input>
+                </ion-item>
+              </ion-list>
+            </div>
             @if (formError()) {
               <p class="error-text">{{ formError() }}</p>
             }
@@ -192,42 +230,50 @@ import {
           </ion-content>
         </ng-template>
       </ion-modal>
+
+      <app-sheet-picker-modal
+        [isOpen]="bankPickerOpen()"
+        title="Seleccionar banco"
+        [options]="bankOptions"
+        [selectedValue]="formBank"
+        (selected)="onBankPicked($event)"
+        (dismissed)="bankPickerOpen.set(false)"
+      ></app-sheet-picker-modal>
+
+      <app-sheet-picker-modal
+        [isOpen]="typePickerOpen()"
+        title="Tipo de producto"
+        [options]="typeOptions"
+        [selectedValue]="formType"
+        (selected)="onTypePicked($event)"
+        (dismissed)="typePickerOpen.set(false)"
+      ></app-sheet-picker-modal>
     </ion-content>
   `,
   styles: [
     `
+      .page-wrap {
+        max-width: 600px;
+        margin: 0 auto;
+        padding-bottom: 24px;
+      }
+      .new-pill-btn {
+        --border-radius: 999px;
+        min-height: 34px;
+        font-size: 13px;
+      }
       .controls-row {
         display: flex;
         justify-content: flex-end;
         margin-bottom: 12px;
       }
-      .accounts-list {
-        border-radius: 12px;
-        overflow: hidden;
-      }
       .archived {
         opacity: 0.65;
       }
-      .bank-badge {
-        width: 40px;
-        height: 40px;
-        border-radius: 10px;
+      .acc-title-row {
         display: flex;
         align-items: center;
-        justify-content: center;
-        font-weight: 700;
-        font-size: 0.8rem;
-        color: #fff;
-        background: var(--ion-color-primary);
-      }
-      .bank-badge[data-bank='NEQUI'] {
-        background: #db2777;
-      }
-      .bank-badge[data-bank='NU'] {
-        background: #7c3aed;
-      }
-      .bank-badge[data-bank='CAJA_SOCIAL'] {
-        background: #1d4ed8;
+        gap: 6px;
       }
       .balance-col {
         text-align: right;
@@ -236,32 +282,42 @@ import {
         align-items: flex-end;
       }
       .balance-col strong {
-        font-size: 0.95rem;
+        font-size: 15px;
+        font-weight: 700;
+        color: var(--ion-text-color);
       }
-      .balance-col strong.debt {
-        color: var(--ion-color-danger);
+      .debt {
+        color: var(--app-expense) !important;
       }
       .balance-col small {
-        font-size: 0.7rem;
-        color: var(--ion-color-medium);
+        font-size: 11px;
+        font-weight: 500;
       }
-      .row-actions {
-        display: flex;
-        gap: 2px;
+      .more-btn {
+        margin-inline-start: 0;
+        --padding-start: 4px;
+        --padding-end: 0;
+        color: var(--app-text-secondary);
       }
-      .empty-state {
-        text-align: center;
+      .currency-prefix {
+        font-size: 16px;
+        font-weight: 700;
+        color: var(--app-text-secondary);
+        margin-top: 16px;
+        margin-right: 4px;
       }
       .error-text {
-        color: var(--ion-color-danger);
+        color: var(--app-expense);
         margin: 12px 4px 0;
-        font-size: 0.9rem;
+        font-size: 13px;
       }
     `,
   ],
 })
 export class AccountsPage implements OnInit, OnDestroy {
   private readonly bridge = inject(FinanceBridgeService);
+  private readonly alertCtrl = inject(AlertController);
+  private readonly actionSheetCtrl = inject(ActionSheetController);
   private sub?: Subscription;
 
   readonly accounts = signal<Account[]>([]);
@@ -269,6 +325,8 @@ export class AccountsPage implements OnInit, OnDestroy {
   readonly modalOpen = signal(false);
   readonly editingId = signal<string | null>(null);
   readonly formError = signal<string | null>(null);
+  readonly bankPickerOpen = signal(false);
+  readonly typePickerOpen = signal(false);
 
   formBank: BankCode = 'NEQUI';
   formType: AccountType = 'DEPOSIT';
@@ -276,13 +334,35 @@ export class AccountsPage implements OnInit, OnDestroy {
   formInitialBalance = '0';
   formCutoffDate = toDateInputValue(Date.now());
 
+  readonly bankOptions: SheetPickerOption[] = [
+    { value: 'NEQUI', label: 'Nequi', badgeText: 'N', color: '#db2777' },
+    { value: 'NU', label: 'Nu', badgeText: 'nu', color: '#7c3aed' },
+    { value: 'CAJA_SOCIAL', label: 'Banco Caja Social', badgeText: 'BCS', color: '#1d4ed8' },
+  ];
+
+  readonly typeOptions: SheetPickerOption[] = [
+    { value: 'SAVINGS', label: 'Cuenta de ahorros' },
+    { value: 'DEPOSIT', label: 'Depósito personal' },
+    { value: 'CREDIT_CARD', label: 'Tarjeta de crédito' },
+  ];
+
   readonly formatCopMinor = formatCopMinor;
   readonly formatBogotaDate = formatBogotaDate;
   readonly bankLabel = bankLabel;
+  readonly formatAccountLabel = formatAccountLabel;
   readonly accountTypeLabel = accountTypeLabel;
+  readonly bankShortCode = bankShortCode;
 
   constructor() {
-    addIcons({ addOutline, createOutline, archiveOutline, refreshOutline });
+    addIcons({
+      addOutline,
+      createOutline,
+      archiveOutline,
+      refreshOutline,
+      ellipsisVerticalOutline,
+      closeOutline,
+      walletOutline,
+    });
   }
 
   async ngOnInit(): Promise<void> {
@@ -304,6 +384,39 @@ export class AccountsPage implements OnInit, OnDestroy {
     await this.loadAccounts();
   }
 
+  onBankPicked(val: string): void {
+    this.formBank = val as BankCode;
+  }
+
+  onTypePicked(val: string): void {
+    this.formType = val as AccountType;
+  }
+
+  onBalanceInput(value: string): void {
+    this.formInitialBalance = formatCopInputMask(value ?? '');
+  }
+
+  async openAccountMenu(acc: Account): Promise<void> {
+    const sheet = await this.actionSheetCtrl.create({
+      header: acc.name,
+      buttons: [
+        {
+          text: 'Editar cuenta',
+          icon: 'create-outline',
+          handler: () => this.openEdit(acc),
+        },
+        {
+          text: acc.archived ? 'Restaurar cuenta' : 'Archivar cuenta',
+          icon: acc.archived ? 'refresh-outline' : 'archive-outline',
+          role: acc.archived ? undefined : 'destructive',
+          handler: () => void this.onToggleArchive(acc),
+        },
+        { text: 'Cancelar', role: 'cancel' },
+      ],
+    });
+    await sheet.present();
+  }
+
   openCreate(): void {
     this.editingId.set(null);
     this.formBank = 'NEQUI';
@@ -320,7 +433,7 @@ export class AccountsPage implements OnInit, OnDestroy {
     this.formBank = acc.bankCode;
     this.formType = acc.type;
     this.formName = acc.name;
-    this.formInitialBalance = String(acc.initialBalanceMinor / 100);
+    this.formInitialBalance = formatCopInputMask(String(acc.initialBalanceMinor / 100).replace('.', ','));
     this.formCutoffDate = toDateInputValue(acc.cutoffDate);
     this.formError.set(null);
     this.modalOpen.set(true);
@@ -365,18 +478,29 @@ export class AccountsPage implements OnInit, OnDestroy {
   }
 
   async onToggleArchive(acc: Account): Promise<void> {
-    await this.bridge.archiveAccount(acc.id, !acc.archived);
-    await this.loadAccounts();
+    if (!acc.archived) {
+      const alert = await this.alertCtrl.create({
+        header: 'Archivar cuenta',
+        message: `¿Deseas archivar "${acc.name}"? Su historial se conservará.`,
+        buttons: [
+          { text: 'Cancelar', role: 'cancel' },
+          {
+            text: 'Archivar',
+            role: 'destructive',
+            handler: () => {
+              void this.performToggleArchive(acc);
+            },
+          },
+        ],
+      });
+      await alert.present();
+      return;
+    }
+    await this.performToggleArchive(acc);
   }
 
-  bankShort(code: BankCode): string {
-    switch (code) {
-      case 'NEQUI':
-        return 'N';
-      case 'NU':
-        return 'nu';
-      case 'CAJA_SOCIAL':
-        return 'BCS';
-    }
+  private async performToggleArchive(acc: Account): Promise<void> {
+    await this.bridge.archiveAccount(acc.id, !acc.archived);
+    await this.loadAccounts();
   }
 }

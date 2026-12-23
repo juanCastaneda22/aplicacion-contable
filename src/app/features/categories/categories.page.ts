@@ -2,7 +2,6 @@ import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
-  IonBadge,
   IonButton,
   IonButtons,
   IonContent,
@@ -27,7 +26,7 @@ import {
   bagHandleOutline,
   carOutline,
   cashOutline,
-  createOutline,
+  closeOutline,
   ellipsisHorizontalCircleOutline,
   flashOutline,
   gameControllerOutline,
@@ -97,7 +96,6 @@ const COLOR_OPTIONS = [
     IonLabel,
     IonList,
     IonItem,
-    IonBadge,
     IonModal,
     IonInput,
     IonSelect,
@@ -108,13 +106,20 @@ const COLOR_OPTIONS = [
       <ion-toolbar>
         <ion-title>Categorías</ion-title>
         <ion-buttons slot="end">
-          <ion-button (click)="openCreate()" data-testid="add-category-btn">
+          <ion-button
+            fill="solid"
+            color="primary"
+            size="small"
+            class="new-pill-btn"
+            (click)="openCreate()"
+            data-testid="add-category-btn"
+          >
             <ion-icon slot="start" name="add-outline"></ion-icon>
             Nueva
           </ion-button>
         </ion-buttons>
       </ion-toolbar>
-      <ion-toolbar>
+      <ion-toolbar class="segment-toolbar">
         <ion-segment [value]="selectedType()" (ionChange)="onTypeChange($event.detail.value)">
           <ion-segment-button value="EXPENSE">
             <ion-label>Gastos</ion-label>
@@ -127,26 +132,32 @@ const COLOR_OPTIONS = [
     </ion-header>
 
     <ion-content class="ion-padding">
-      <ion-list lines="full" class="categories-list">
-        @for (cat of categories(); track cat.id) {
-          <ion-item>
-            <div class="cat-icon" [style.background]="cat.color" slot="start">
-              <ion-icon [name]="cat.icon"></ion-icon>
-            </div>
-            <ion-label>
-              <h2>
-                {{ cat.name }}
-                @if (cat.isSystem) {
-                  <ion-badge color="light">Base</ion-badge>
-                }
-              </h2>
-            </ion-label>
-            <ion-button fill="clear" slot="end" (click)="openEdit(cat)">
-              <ion-icon slot="icon-only" name="create-outline"></ion-icon>
-            </ion-button>
-          </ion-item>
-        }
-      </ion-list>
+      <div class="page-wrap">
+        <div class="grouped-card">
+          <ion-list lines="full">
+            @for (cat of categories(); track cat.id) {
+              <ion-item button [detail]="true" (click)="openEdit(cat)">
+                <div
+                  class="cat-icon"
+                  [style.background]="cat.color + '20'"
+                  [style.color]="cat.color"
+                  slot="start"
+                >
+                  <ion-icon [name]="cat.icon"></ion-icon>
+                </div>
+                <ion-label>
+                  <div class="cat-title-row">
+                    <span>{{ cat.name }}</span>
+                    @if (cat.isSystem) {
+                      <span class="pill-badge">Base</span>
+                    }
+                  </div>
+                </ion-label>
+              </ion-item>
+            }
+          </ion-list>
+        </div>
+      </div>
 
       <ion-modal [isOpen]="modalOpen()" (didDismiss)="modalOpen.set(false)">
         <ng-template>
@@ -154,41 +165,58 @@ const COLOR_OPTIONS = [
             <ion-toolbar>
               <ion-title>{{ editingId() ? 'Editar categoría' : 'Nueva categoría' }}</ion-title>
               <ion-buttons slot="end">
-                <ion-button (click)="modalOpen.set(false)">Cerrar</ion-button>
+                <ion-button fill="clear" (click)="modalOpen.set(false)" aria-label="Cerrar">
+                  <ion-icon slot="icon-only" name="close-outline"></ion-icon>
+                </ion-button>
               </ion-buttons>
             </ion-toolbar>
           </ion-header>
           <ion-content class="ion-padding">
-            <ion-item>
-              <ion-input
-                label="Nombre"
-                labelPlacement="stacked"
-                placeholder="Ej. Mascotas"
-                [(ngModel)]="formName"
-              ></ion-input>
-            </ion-item>
-            @if (!editingId()) {
-              <ion-item>
-                <ion-select label="Tipo" labelPlacement="stacked" [(ngModel)]="formType">
-                  <ion-select-option value="EXPENSE">Gasto</ion-select-option>
-                  <ion-select-option value="INCOME">Ingreso</ion-select-option>
-                </ion-select>
-              </ion-item>
-            }
-            <ion-item>
-              <ion-select label="Icono" labelPlacement="stacked" [(ngModel)]="formIcon">
-                @for (opt of iconOptions; track opt.value) {
-                  <ion-select-option [value]="opt.value">{{ opt.label }}</ion-select-option>
+            <div class="preview-row">
+              <div
+                class="cat-icon lg"
+                [style.background]="formColor + '20'"
+                [style.color]="formColor"
+              >
+                <ion-icon [name]="formIcon"></ion-icon>
+              </div>
+              <span>{{ formName || 'Vista previa' }}</span>
+            </div>
+
+            <div class="grouped-card">
+              <ion-list lines="full">
+                <ion-item>
+                  <ion-input
+                    label="Nombre"
+                    labelPlacement="stacked"
+                    placeholder="Ej. Mascotas"
+                    [(ngModel)]="formName"
+                  ></ion-input>
+                </ion-item>
+                @if (!editingId()) {
+                  <ion-item>
+                    <ion-select label="Tipo" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formType">
+                      <ion-select-option value="EXPENSE">Gasto</ion-select-option>
+                      <ion-select-option value="INCOME">Ingreso</ion-select-option>
+                    </ion-select>
+                  </ion-item>
                 }
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-select label="Color" labelPlacement="stacked" [(ngModel)]="formColor">
-                @for (opt of colorOptions; track opt.value) {
-                  <ion-select-option [value]="opt.value">{{ opt.label }}</ion-select-option>
-                }
-              </ion-select>
-            </ion-item>
+                <ion-item>
+                  <ion-select label="Icono" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formIcon">
+                    @for (opt of iconOptions; track opt.value) {
+                      <ion-select-option [value]="opt.value">{{ opt.label }}</ion-select-option>
+                    }
+                  </ion-select>
+                </ion-item>
+                <ion-item>
+                  <ion-select label="Color" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formColor">
+                    @for (opt of colorOptions; track opt.value) {
+                      <ion-select-option [value]="opt.value">{{ opt.label }}</ion-select-option>
+                    }
+                  </ion-select>
+                </ion-item>
+              </ion-list>
+            </div>
             @if (formError()) {
               <p class="error-text">{{ formError() }}</p>
             }
@@ -202,23 +230,60 @@ const COLOR_OPTIONS = [
   `,
   styles: [
     `
-      .categories-list {
-        border-radius: 12px;
-        overflow: hidden;
+      .page-wrap {
+        max-width: 600px;
+        margin: 0 auto;
+        padding-bottom: 24px;
+      }
+      .new-pill-btn {
+        --border-radius: 999px;
+        min-height: 34px;
+        font-size: 13px;
+      }
+      .segment-toolbar {
+        --padding-start: 12px;
+        --padding-end: 12px;
+        --padding-bottom: 8px;
+      }
+      .cat-title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14.5px;
+        font-weight: 600;
       }
       .cat-icon {
-        width: 36px;
-        height: 36px;
-        border-radius: 10px;
+        width: 38px;
+        height: 38px;
+        border-radius: 12px;
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #fff;
-        font-size: 18px;
+        font-size: 19px;
+        flex-shrink: 0;
+      }
+      .cat-icon.lg {
+        width: 48px;
+        height: 48px;
+        border-radius: 14px;
+        font-size: 24px;
+      }
+      .preview-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 14px;
+        padding: 12px 14px;
+        background: var(--app-surface);
+        border: 1px solid var(--app-border-subtle);
+        border-radius: 16px;
+        font-size: 15px;
+        font-weight: 600;
       }
       .error-text {
-        color: var(--ion-color-danger);
+        color: var(--app-expense);
         margin: 12px 4px 0;
+        font-size: 13px;
       }
     `,
   ],
@@ -244,7 +309,7 @@ export class CategoriesPage implements OnInit, OnDestroy {
   constructor() {
     addIcons({
       addOutline,
-      createOutline,
+      closeOutline,
       pricetagOutline,
       restaurantOutline,
       carOutline,

@@ -53,6 +53,8 @@ data class PendingNotificationEventView(
     val notificationId: Int,
     val postedAtUtcMillis: Long,
     val missingFields: List<String>,
+    val senderName: String? = null,
+    val isPossibleSelfTransfer: Boolean = false,
 )
 
 sealed class PendingEventRecordResult {
@@ -153,6 +155,46 @@ class AutomationRepository(
         val bankAccounts = financeRepository.getAccounts(includeArchived = false)
             .filter { it.bankCode.equals(movement.bank.name, ignoreCase = true) }
         val targetAccountId = resolveTargetAccountId(bankAccounts, movement.productHint)
+
+        // Business rule: incoming movements from Nequi and Nu, and ALL SMS movements,
+        // always require user confirmation before affecting account balances.
+        val requiresConfirmation =
+            movement.sourceType.equals("SMS", ignoreCase = true) ||
+                ((movement.bank == BankCode.NEQUI || movement.bank == BankCode.NU) &&
+                    movement.direction == TransactionDirection.CREDIT &&
+                    movement.type == TransactionType.INCOME)
+
+        if (requiresConfirmation) {
+            val recorded = recordPendingNotificationEvent(
+                bankCode = movement.bank,
+                packageName = movement.sourceType,
+                sourceIdentifier = movement.sourceIdentifier,
+                postedAtUtcMillis = movement.transactionAtUtcMillis,
+                pending = ParserResult.PendingReview(
+                    bank = movement.bank,
+                    reason = if (targetAccountId == null) {
+                        if (bankAccounts.isEmpty()) "ACCOUNT_NOT_MAPPED" else "MULTIPLE_ACCOUNTS"
+                    } else if (movement.sourceType.equals("SMS", ignoreCase = true)) {
+                        "SMS_CONFIRMATION_REQUIRED"
+                    } else {
+                        "CONFIRMATION_REQUIRED"
+                    },
+                    transactionAtUtcMillis = movement.transactionAtUtcMillis,
+                    sourceIdentifier = movement.sourceIdentifier,
+                    detectedDirection = movement.direction,
+                    detectedType = movement.type,
+                    detectedAmountMinor = movement.amountMinor,
+                    senderName = movement.senderName,
+                    productHint = movement.productHint,
+                    redactedSummary = movement.description,
+                    reference = movement.reference,
+                ),
+            )
+            if (recorded is PendingEventRecordResult.Inserted) {
+                onPendingEventInserted(recorded.event)
+            }
+            return ProcessingOutcome.PENDING_REVIEW
+        }
 
         val existingSources = database.transactionSourceDao().getAll().map {
             ExistingSourceRef(it.transactionId, it.sourceType, it.sourceIdentifier, it.payloadHash)
@@ -297,10 +339,38 @@ class AutomationRepository(
             return PendingEventRecordResult.AlreadyExists(existing.toView())
         }
 
+        // Cross-source deduplication (SMS vs app notification vs statement import).
+        val duplicatePending = findCrossSourcePendingDuplicate(
+            bankCode = bankCode,
+            direction = pending.detectedDirection,
+            amountMinor = pending.detectedAmountMinor,
+            reference = pending.reference,
+            postedAtUtcMillis = postedAtUtcMillis,
+        )
+        if (duplicatePending != null) {
+            return PendingEventRecordResult.AlreadyExists(duplicatePending.toView())
+        }
+
         val bankAccounts = financeRepository.getAccounts(includeArchived = false)
             .filter { it.bankCode.equals(bankCode.name, ignoreCase = true) }
         val suggestedAccountId = resolveTargetAccountId(bankAccounts, pending.productHint)
         val suggestedCategoryId = ClassificationEngine().classify(pending.redactedSummary, getClassificationRules())
+
+        val possibleSelfTransfer = isPossibleSelfTransfer(
+            bankCode = bankCode,
+            direction = pending.detectedDirection,
+            amountMinor = pending.detectedAmountMinor,
+            reference = pending.reference,
+            targetAccountId = suggestedAccountId,
+            postedAtUtcMillis = postedAtUtcMillis,
+        )
+
+        val finalReason = when {
+            possibleSelfTransfer && pending.detectedDirection == TransactionDirection.CREDIT -> "POSSIBLE_TRANSFER"
+            pending.reason == "CONFIRMATION_REQUIRED" && suggestedAccountId == null ->
+                if (bankAccounts.isEmpty()) "ACCOUNT_NOT_MAPPED" else "MULTIPLE_ACCOUNTS"
+            else -> pending.reason
+        }
 
         val id = UUID.randomUUID().toString()
         val now = clockUtcMillis()
@@ -319,7 +389,7 @@ class AutomationRepository(
             productHint = pending.productHint,
             redactedSummary = pending.redactedSummary.ifBlank { "Movimiento ${bankCode.displayName}" },
             reference = pending.reference,
-            reason = pending.reason,
+            reason = finalReason,
             status = "PENDING",
             resolvedTransactionId = null,
             notificationId = notifId,
@@ -334,11 +404,60 @@ class AutomationRepository(
                 ?: entity
             return PendingEventRecordResult.AlreadyExists(race.toView())
         }
-        return PendingEventRecordResult.Inserted(entity.toView())
+        return PendingEventRecordResult.Inserted(entity.toView(senderNameOverride = pending.senderName, selfTransferOverride = possibleSelfTransfer))
     }
 
     fun getPendingNotificationEvents(): List<PendingNotificationEventView> =
         database.pendingNotificationEventDao().getPending().map { it.toView() }
+
+    fun getPendingNotificationEventById(eventId: String): PendingNotificationEventView? =
+        database.pendingNotificationEventDao().getById(eventId)?.toView()
+
+    fun getOpenPendingCount(): Int {
+        val openEvents = database.pendingNotificationEventDao().getPending()
+        val eventSourceIds = openEvents.map { it.sourceIdentifier }.toSet()
+        val openPendingTxCount = database.transactionDao().getAll().count { tx ->
+            if (tx.status != TransactionStatus.PENDING.name) return@count false
+            val sources = database.transactionSourceDao().getByTransaction(tx.id)
+            sources.none { eventSourceIds.contains(it.sourceIdentifier) }
+        }
+        return openEvents.size + openPendingTxCount
+    }
+
+    /**
+     * Updates ONLY the draft amount of a pending notification event (used by RemoteInput).
+     * Never inserts a transaction and never modifies account balances.
+     */
+    fun updatePendingEventDraftAmount(
+        eventId: String,
+        amountMinor: Long,
+    ): PendingNotificationEventView? {
+        if (amountMinor <= 0L) return null
+        val current = database.pendingNotificationEventDao().getById(eventId) ?: return null
+        if (current.status != "PENDING") return null
+
+        val bankAccounts = financeRepository.getAccounts(includeArchived = false)
+            .filter { it.bankCode.equals(current.bankCode, ignoreCase = true) }
+        val suggestedAccountId = current.suggestedAccountId
+            ?.takeIf { id -> bankAccounts.any { it.id == id } }
+            ?: resolveTargetAccountId(bankAccounts, current.productHint)
+
+        val nextReason = when {
+            suggestedAccountId == null && bankAccounts.isEmpty() -> "ACCOUNT_NOT_MAPPED"
+            suggestedAccountId == null -> "MULTIPLE_ACCOUNTS"
+            current.detectedDirection == null -> "UNVALIDATED_FORMAT"
+            else -> "CONFIRMATION_REQUIRED"
+        }
+
+        val updated = current.copy(
+            detectedAmountMinor = amountMinor,
+            suggestedAccountId = suggestedAccountId,
+            reason = nextReason,
+            updatedAt = clockUtcMillis(),
+        )
+        database.pendingNotificationEventDao().update(updated)
+        return updated.toView()
+    }
 
     fun resolvePendingNotificationEvent(
         eventId: String,
@@ -347,6 +466,7 @@ class AutomationRepository(
         direction: TransactionDirection? = null,
         type: TransactionType? = null,
         categoryId: String? = null,
+        explicitNoCategory: Boolean = false,
         description: String? = null,
     ): PendingResolutionResult {
         val current = database.pendingNotificationEventDao().getById(eventId)
@@ -375,13 +495,37 @@ class AutomationRepository(
             ?: current.suggestedAccountId?.takeIf { id -> bankAccounts.any { it.id == id } }
             ?: resolveTargetAccountId(bankAccounts, current.productHint)
 
-        val validAccount = resolvedAccountId?.let { database.accountDao().getById(it) }
+        val validAccount = resolvedAccountId
+            ?.let { database.accountDao().getById(it) }
+            ?.takeIf { it.status == "ACTIVE" && it.bankCode.equals(current.bankCode, ignoreCase = true) }
+        if (!accountId.isNullOrBlank() && validAccount == null) {
+            return PendingResolutionResult.InvalidInput("Selecciona una cuenta activa de ${BankCode.fromCode(current.bankCode)?.displayName ?: current.bankCode}")
+        }
         val finalAccountId = validAccount?.id
 
         val finalDescription = description?.trim()?.takeIf { it.isNotEmpty() } ?: current.redactedSummary
-        val finalCategoryId = categoryId?.takeIf { it.isNotBlank() }
-            ?: current.suggestedCategoryId
-            ?: ClassificationEngine().classify(finalDescription, getClassificationRules())
+
+        // Respect explicit "Sin categoría" choice; validate category compatibility otherwise.
+        val rawCategoryId = when {
+            explicitNoCategory -> null
+            !categoryId.isNullOrBlank() -> categoryId.trim()
+            else -> current.suggestedCategoryId
+                ?: ClassificationEngine().classify(finalDescription, getClassificationRules())
+        }
+        val finalCategoryId = rawCategoryId?.let { cid ->
+            val cat = database.categoryDao().getById(cid)
+            val compatible = when {
+                cat == null -> false
+                finalType == TransactionType.INCOME -> cat.type == CategoryType.INCOME.name
+                finalType == TransactionType.EXPENSE -> cat.type == CategoryType.EXPENSE.name
+                else -> true
+            }
+            if (compatible) cid else if (!categoryId.isNullOrBlank()) {
+                return PendingResolutionResult.InvalidInput("La categoría seleccionada no es compatible con el tipo de movimiento")
+            } else {
+                null
+            }
+        }
 
         val missing = buildList {
             if (finalAmount == null || finalAmount <= 0L) add("AMOUNT")
@@ -417,7 +561,13 @@ class AutomationRepository(
             updatedAt = now,
         )
 
+        var alreadyClosed = false
         database.runInTransaction {
+            val latest = database.pendingNotificationEventDao().getById(eventId)
+            if (latest == null || latest.status != "PENDING") {
+                alreadyClosed = true
+                return@runInTransaction
+            }
             database.transactionDao().insert(
                 TransactionEntity(
                     id = txId,
@@ -439,7 +589,11 @@ class AutomationRepository(
                 TransactionSourceEntity(
                     id = UUID.randomUUID().toString(),
                     transactionId = txId,
-                    sourceType = "NOTIFICATION_ASSISTED",
+                    sourceType = if (current.packageName.equals("SMS", ignoreCase = true)) {
+                        "SMS_ASSISTED"
+                    } else {
+                        "NOTIFICATION_ASSISTED"
+                    },
                     sourceIdentifier = current.sourceIdentifier,
                     payloadHash = current.contentHash,
                     createdAt = now,
@@ -448,23 +602,132 @@ class AutomationRepository(
             database.pendingNotificationEventDao().update(resolvedEntity)
         }
 
+        if (alreadyClosed) {
+            return PendingResolutionResult.NotFoundOrClosed(eventId)
+        }
+
         return PendingResolutionResult.Resolved(txId, resolvedEntity.toView())
     }
 
     fun dismissPendingNotificationEvent(eventId: String): PendingNotificationEventView? {
         val current = database.pendingNotificationEventDao().getById(eventId) ?: return null
+        if (current.status != "PENDING") return current.toView()
         val dismissed = current.copy(status = "DISMISSED", updatedAt = clockUtcMillis())
         database.pendingNotificationEventDao().update(dismissed)
         return dismissed.toView()
     }
 
-    private fun PendingNotificationEventEntity.toView(): PendingNotificationEventView {
+    private fun findCrossSourcePendingDuplicate(
+        bankCode: BankCode,
+        direction: TransactionDirection?,
+        amountMinor: Long?,
+        reference: String?,
+        postedAtUtcMillis: Long,
+    ): PendingNotificationEventEntity? {
+        if (amountMinor == null || amountMinor <= 0L) return null
+        val sameRefOrCloseTimeWindowMs = 10L * 60L * 1000L
+
+        // Check existing pending events from the same bank (e.g. app notification vs SMS).
+        val matchingPending = database.pendingNotificationEventDao().getPending().firstOrNull { ev ->
+            ev.bankCode.equals(bankCode.name, ignoreCase = true) &&
+                ev.detectedAmountMinor == amountMinor &&
+                (direction == null || ev.detectedDirection == direction.name) &&
+                (
+                    (!reference.isNullOrBlank() && reference.equals(ev.reference, ignoreCase = true)) ||
+                        kotlin.math.abs(ev.postedAtUtcMillis - postedAtUtcMillis) <= sameRefOrCloseTimeWindowMs
+                )
+        }
+        if (matchingPending != null) return matchingPending
+
+        // Check already-persisted transactions (notifications or imports) for exact match.
+        val bankAccountIds = financeRepository.getAccounts(includeArchived = true)
+            .filter { it.bankCode.equals(bankCode.name, ignoreCase = true) }
+            .map { it.id }
+            .toSet()
+
+        val matchingTx = database.transactionDao().getAll().firstOrNull { tx ->
+            bankAccountIds.contains(tx.accountId) &&
+                tx.status != TransactionStatus.REVERSED.name &&
+                tx.status != TransactionStatus.REJECTED.name &&
+                tx.amountMinor == amountMinor &&
+                (direction == null || tx.direction == direction.name) &&
+                (
+                    (!reference.isNullOrBlank() && reference.equals(tx.reference, ignoreCase = true)) ||
+                        kotlin.math.abs(tx.transactionAt - postedAtUtcMillis) <= sameRefOrCloseTimeWindowMs
+                )
+        }
+
+        if (matchingTx != null) {
+            // Return synthetic closed view without persisting duplicate event.
+            return PendingNotificationEventEntity(
+                id = "dup-${matchingTx.id}",
+                bankCode = bankCode.name,
+                packageName = "DUPLICATE",
+                sourceIdentifier = "dup:${matchingTx.id}",
+                contentHash = "",
+                detectedDirection = matchingTx.direction,
+                detectedType = matchingTx.type,
+                detectedAmountMinor = matchingTx.amountMinor,
+                suggestedAccountId = matchingTx.accountId,
+                suggestedCategoryId = matchingTx.categoryId,
+                productHint = null,
+                redactedSummary = matchingTx.description,
+                reference = matchingTx.reference,
+                reason = "DUPLICATE",
+                status = "RESOLVED",
+                resolvedTransactionId = matchingTx.id,
+                notificationId = 0,
+                postedAtUtcMillis = matchingTx.transactionAt,
+                createdAt = matchingTx.createdAt,
+                updatedAt = matchingTx.updatedAt,
+            )
+        }
+
+        return null
+    }
+
+    private fun isPossibleSelfTransfer(
+        bankCode: BankCode,
+        direction: TransactionDirection?,
+        amountMinor: Long?,
+        reference: String?,
+        targetAccountId: String?,
+        postedAtUtcMillis: Long,
+    ): Boolean {
+        if (direction != TransactionDirection.CREDIT || amountMinor == null || amountMinor <= 0L) {
+            return false
+        }
+        val windowMs = 48L * 60L * 60L * 1000L
+        return database.transactionDao().getAll().any { tx ->
+            tx.direction == TransactionDirection.DEBIT.name &&
+                tx.status != TransactionStatus.REVERSED.name &&
+                tx.status != TransactionStatus.REJECTED.name &&
+                tx.amountMinor == amountMinor &&
+                (targetAccountId == null || tx.accountId != targetAccountId) &&
+                (
+                    kotlin.math.abs(tx.transactionAt - postedAtUtcMillis) <= windowMs ||
+                        (!reference.isNullOrBlank() && reference.equals(tx.reference, ignoreCase = true))
+                )
+        }
+    }
+
+    private fun PendingNotificationEventEntity.toView(
+        senderNameOverride: String? = null,
+        selfTransferOverride: Boolean? = null,
+    ): PendingNotificationEventView {
         val bank = BankCode.fromCode(bankCode)
         val missing = buildList {
             if (detectedAmountMinor == null || detectedAmountMinor <= 0L) add("AMOUNT")
             if (detectedDirection == null || detectedType == null) add("DIRECTION")
             if (suggestedAccountId == null) add("ACCOUNT")
         }
+        val derivedSender = senderNameOverride
+            ?: redactedSummary
+                .takeIf { it.startsWith("Ingreso de ", ignoreCase = true) }
+                ?.removePrefix("Ingreso de ")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        val selfTransfer = selfTransferOverride ?: (reason == "POSSIBLE_TRANSFER")
         return PendingNotificationEventView(
             id = id,
             bankCode = bankCode,
@@ -485,6 +748,8 @@ class AutomationRepository(
             notificationId = notificationId,
             postedAtUtcMillis = postedAtUtcMillis,
             missingFields = missing,
+            senderName = derivedSender,
+            isPossibleSelfTransfer = selfTransfer,
         )
     }
 

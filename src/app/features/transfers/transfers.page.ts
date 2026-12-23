@@ -2,13 +2,11 @@ import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import {
   IonBackButton,
-  IonBadge,
   IonButton,
   IonButtons,
-  IonCard,
-  IonCardContent,
   IonContent,
   IonHeader,
+  IonIcon,
   IonItem,
   IonLabel,
   IonList,
@@ -16,9 +14,12 @@ import {
   IonTitle,
   IonToolbar,
 } from '@ionic/angular/standalone';
+import { addIcons } from 'ionicons';
+import { informationCircleOutline, swapHorizontalOutline } from 'ionicons/icons';
 import { Subscription } from 'rxjs';
 import { SuggestedTransfer } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
+import { EmptyStateComponent } from '../../shared/components/empty-state.component';
 import { formatBogotaDate, formatCopMinor } from '../../shared/utils/format.utils';
 
 @Component({
@@ -26,20 +27,19 @@ import { formatBogotaDate, formatCopMinor } from '../../shared/utils/format.util
   standalone: true,
   imports: [
     CommonModule,
+    EmptyStateComponent,
     IonHeader,
     IonToolbar,
     IonButtons,
     IonBackButton,
     IonTitle,
     IonContent,
-    IonCard,
-    IonCardContent,
     IonList,
     IonItem,
     IonLabel,
-    IonBadge,
     IonNote,
     IonButton,
+    IonIcon,
   ],
   template: `
     <ion-header>
@@ -52,56 +52,62 @@ import { formatBogotaDate, formatCopMinor } from '../../shared/utils/format.util
     </ion-header>
 
     <ion-content class="ion-padding">
-      <ion-card>
-        <ion-card-content>
-          Las transferencias entre tus propias cuentas y los pagos de tarjeta desde cuentas propias
-          no duplican ingresos ni gastos reales.
-        </ion-card-content>
-      </ion-card>
+      <div class="page-wrap">
+        <div class="info-banner">
+          <ion-icon name="information-circle-outline"></ion-icon>
+          <span>
+            Las transferencias entre tus propias cuentas y los pagos de tarjeta desde cuentas propias
+            no duplican ingresos ni gastos reales.
+          </span>
+        </div>
 
-      @if (transfers().length === 0) {
-        <ion-card>
-          <ion-card-content class="empty">
-            No se encontraron transferencias propias sugeridas.
-          </ion-card-content>
-        </ion-card>
-      } @else {
-        <ion-list lines="full">
-          @for (t of transfers(); track t.id) {
-            <ion-item>
-              <ion-label>
-                <h2>{{ t.debitAccountName }} → {{ t.creditAccountName }}</h2>
-                <p>
-                  {{ formatCopMinor(t.amountMinor) }} · {{ formatBogotaDate(t.transactionAt) }}
-                </p>
-                <ion-note>
-                  @if (t.isCreditCardPayment) {
-                    Pago de tarjeta ·
-                  }
-                  Confianza: {{ t.confidence === 'HIGH' ? 'Alta' : 'Sugerida' }}
-                </ion-note>
-              </ion-label>
-              <div slot="end" class="actions">
-                @if (t.status === 'SUGGESTED') {
-                  <ion-button size="small" color="success" (click)="confirm(t.id)">Confirmar</ion-button>
-                  <ion-button size="small" fill="outline" color="medium" (click)="dismiss(t.id)">Descartar</ion-button>
-                } @else {
-                  <ion-badge [color]="t.status === 'CONFIRMED' ? 'success' : 'medium'">
-                    {{ t.status === 'CONFIRMED' ? 'Confirmada' : 'Descartada' }}
-                  </ion-badge>
-                }
-              </div>
-            </ion-item>
+        <div class="grouped-card">
+          @if (transfers().length === 0) {
+            <app-empty-state
+              icon="swap-horizontal-outline"
+              title="Sin transferencias sugeridas"
+              description="Cuando registres una salida y una entrada del mismo valor en cuentas distintas en fechas cercanas, aparecerán aquí."
+            ></app-empty-state>
+          } @else {
+            <ion-list lines="full">
+              @for (t of transfers(); track t.id) {
+                <ion-item>
+                  <ion-label>
+                    <h3>{{ t.debitAccountName }} → {{ t.creditAccountName }}</h3>
+                    <p class="tabular-nums">
+                      {{ formatCopMinor(t.amountMinor) }} · {{ formatBogotaDate(t.transactionAt) }}
+                    </p>
+                    <ion-note>
+                      @if (t.isCreditCardPayment) {
+                        Pago de tarjeta ·
+                      }
+                      Confianza: {{ t.confidence === 'HIGH' ? 'Alta' : 'Sugerida' }}
+                    </ion-note>
+                  </ion-label>
+                  <div slot="end" class="actions">
+                    @if (t.status === 'SUGGESTED') {
+                      <ion-button size="small" color="success" (click)="confirm(t.id)">Confirmar</ion-button>
+                      <ion-button size="small" fill="outline" color="medium" (click)="dismiss(t.id)">Descartar</ion-button>
+                    } @else {
+                      <span class="pill-badge" [class.income]="t.status === 'CONFIRMED'">
+                        {{ t.status === 'CONFIRMED' ? 'Confirmada' : 'Descartada' }}
+                      </span>
+                    }
+                  </div>
+                </ion-item>
+              }
+            </ion-list>
           }
-        </ion-list>
-      }
+        </div>
+      </div>
     </ion-content>
   `,
   styles: [
     `
-      .empty {
-        text-align: center;
-        color: var(--ion-color-medium);
+      .page-wrap {
+        max-width: 600px;
+        margin: 0 auto;
+        padding-bottom: 24px;
       }
       .actions {
         display: flex;
@@ -118,6 +124,10 @@ export class TransfersPage implements OnInit, OnDestroy {
   readonly transfers = signal<SuggestedTransfer[]>([]);
   readonly formatCopMinor = formatCopMinor;
   readonly formatBogotaDate = formatBogotaDate;
+
+  constructor() {
+    addIcons({ informationCircleOutline, swapHorizontalOutline });
+  }
 
   async ngOnInit(): Promise<void> {
     await this.bridge.initialize();

@@ -135,6 +135,66 @@ class FinanceBridgePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getPendingNotificationEventById(call: PluginCall) {
+        runDb(call) {
+            val id = call.requireString("id")
+            val ev = automation.getPendingNotificationEventById(id)
+            JSObject().put("event", ev?.toJsObject())
+        }
+    }
+
+    @PluginMethod
+    fun getOpenPendingCount(call: PluginCall) {
+        runDb(call) {
+            JSObject().put("count", automation.getOpenPendingCount())
+        }
+    }
+
+    @PluginMethod
+    fun getCajaSocialSmsConfig(call: PluginCall) {
+        val sendersArr = JSArray()
+        AuthorizedBankRegistry.loadCajaSocialSmsSenders(context).forEach { sendersArr.put(it) }
+        val appsArr = JSArray()
+        AuthorizedBankRegistry.DEFAULT_SMS_PACKAGES.forEach { pkg ->
+            appsArr.put(
+                JSObject()
+                    .put("packageName", pkg)
+                    .put("installed", AuthorizedBankRegistry.isPackageInstalled(context, pkg)),
+            )
+        }
+        call.resolve(
+            JSObject()
+                .put("enabled", AuthorizedBankRegistry.isCajaSocialSmsEnabled(context))
+                .put("smsPackage", AuthorizedBankRegistry.loadCajaSocialSmsApp(context))
+                .put("senders", sendersArr)
+                .put("availableApps", appsArr)
+                .put("formatValidated", false),
+        )
+    }
+
+    @PluginMethod
+    fun setCajaSocialSmsConfig(call: PluginCall) {
+        runCatching {
+            val enabled = call.getBoolean("enabled", false) ?: false
+            val smsPackage = call.getString("smsPackage") ?: ""
+            val sendersArr = call.getArray("senders")
+            val senders = mutableSetOf<String>()
+            if (sendersArr != null) {
+                for (i in 0 until sendersArr.length()) {
+                    val s = sendersArr.optString(i, "").trim()
+                    if (s.isNotEmpty()) senders.add(s)
+                }
+            }
+            AuthorizedBankRegistry.saveCajaSocialSmsApp(context, smsPackage)
+            AuthorizedBankRegistry.saveCajaSocialSmsSenders(context, senders)
+            AuthorizedBankRegistry.setCajaSocialSmsEnabled(context, enabled)
+            getCajaSocialSmsConfig(call)
+        }.onFailure { err ->
+            call.reject(err.message ?: "Invalid SMS configuration")
+        }
+    }
+
+    @PluginMethod
     fun resolvePendingNotificationEvent(call: PluginCall) {
         runDb(call, notifyChanged = true) {
             val eventId = call.requireString("id")
@@ -142,7 +202,9 @@ class FinanceBridgePlugin : Plugin() {
             val accountId = call.getString("accountId")
             val direction = call.getString("direction")?.let { TransactionDirection.valueOf(it.uppercase()) }
             val type = call.getString("type")?.let { TransactionType.valueOf(it.uppercase()) }
-            val categoryId = call.getString("categoryId")
+            val hasCategoryKey = call.data.has("categoryId") && !call.data.isNull("categoryId")
+            val rawCategoryId = if (hasCategoryKey) call.getString("categoryId") else null
+            val explicitNoCategory = hasCategoryKey && rawCategoryId.isNullOrBlank()
             val description = call.getString("description")
 
             when (
@@ -152,7 +214,8 @@ class FinanceBridgePlugin : Plugin() {
                     accountId = accountId,
                     direction = direction,
                     type = type,
-                    categoryId = categoryId,
+                    categoryId = rawCategoryId,
+                    explicitNoCategory = explicitNoCategory,
                     description = description,
                 )
             ) {
@@ -744,6 +807,8 @@ class FinanceBridgePlugin : Plugin() {
             .put("notificationId", notificationId)
             .put("postedAtUtcMillis", postedAtUtcMillis)
             .put("missingFields", missingArr)
+            .put("senderName", senderName)
+            .put("isPossibleSelfTransfer", isPossibleSelfTransfer)
     }
 
     private fun AccountRecord.toJsObject(): JSObject =

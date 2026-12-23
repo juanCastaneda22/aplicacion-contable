@@ -3,6 +3,7 @@ import { Router } from '@angular/router';
 import { IonApp, IonRouterOutlet } from '@ionic/angular/standalone';
 import { Subscription } from 'rxjs';
 import { FinanceBridgeService } from './core/services/finance-bridge.service';
+import { ThemeService } from './core/services/theme.service';
 
 @Component({
   selector: 'app-root',
@@ -16,11 +17,13 @@ import { FinanceBridgeService } from './core/services/finance-bridge.service';
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly bridge = inject(FinanceBridgeService);
+  private readonly theme = inject(ThemeService);
   private readonly router = inject(Router);
   private readonly ngZone = inject(NgZone);
   private sub?: Subscription;
 
   async ngOnInit(): Promise<void> {
+    this.theme.initialize();
     await this.bridge.initialize();
     this.sub = this.bridge.openPendingEvent$.subscribe((eventId) => {
       this.ngZone.run(() => {

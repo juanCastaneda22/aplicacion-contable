@@ -1,9 +1,10 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, ElementRef, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  IonAccordion,
+  IonAccordionGroup,
   IonBackButton,
-  IonBadge,
   IonButton,
   IonButtons,
   IonCard,
@@ -12,15 +13,20 @@ import {
   IonCardTitle,
   IonContent,
   IonHeader,
+  IonIcon,
   IonItem,
   IonLabel,
   IonList,
   IonNote,
-  IonSelect,
-  IonSelectOption,
   IonTitle,
   IonToolbar,
 } from '@ionic/angular/standalone';
+import { addIcons } from 'ionicons';
+import {
+  closeCircleOutline,
+  cloudUploadOutline,
+  documentTextOutline,
+} from 'ionicons/icons';
 import {
   Account,
   ImportHistoryRecord,
@@ -28,7 +34,17 @@ import {
   StatementImportPreview,
 } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
-import { bankLabel, formatBogotaDateTime, formatCopMinor } from '../../shared/utils/format.utils';
+import { EmptyStateComponent } from '../../shared/components/empty-state.component';
+import {
+  SheetPickerModalComponent,
+  SheetPickerOption,
+} from '../../shared/components/sheet-picker-modal.component';
+import {
+  bankShortCode,
+  formatAccountLabel,
+  formatBogotaDateTime,
+  formatCopMinor,
+} from '../../shared/utils/format.utils';
 
 @Component({
   selector: 'app-imports',
@@ -36,6 +52,8 @@ import { bankLabel, formatBogotaDateTime, formatCopMinor } from '../../shared/ut
   imports: [
     CommonModule,
     FormsModule,
+    EmptyStateComponent,
+    SheetPickerModalComponent,
     IonHeader,
     IonToolbar,
     IonButtons,
@@ -46,13 +64,13 @@ import { bankLabel, formatBogotaDateTime, formatCopMinor } from '../../shared/ut
     IonCardHeader,
     IonCardTitle,
     IonCardContent,
+    IonAccordionGroup,
+    IonAccordion,
     IonList,
     IonItem,
     IonLabel,
-    IonSelect,
-    IonSelectOption,
     IonButton,
-    IonBadge,
+    IonIcon,
     IonNote,
   ],
   template: `
@@ -66,137 +84,277 @@ import { bankLabel, formatBogotaDateTime, formatCopMinor } from '../../shared/ut
     </ion-header>
 
     <ion-content class="ion-padding">
-      <ion-card>
-        <ion-card-header>
-          <ion-card-title>Nueva importación</ion-card-title>
-        </ion-card-header>
-        <ion-card-content>
-          <ion-item>
-            <ion-select label="Cuenta" labelPlacement="stacked" [(ngModel)]="selectedAccountId">
-              @for (acc of accounts(); track acc.id) {
-                <ion-select-option [value]="acc.id">
-                  {{ acc.name }} ({{ bankLabel(acc.bankCode) }})
-                </ion-select-option>
+      <div class="page-wrap">
+        <div class="grouped-card">
+          <ion-list lines="full">
+            <ion-item button [detail]="true" (click)="accountPickerOpen.set(true)">
+              <ion-label>
+                <p>Cuenta</p>
+                <h3>{{ selectedAccountLabel() }}</h3>
+              </ion-label>
+            </ion-item>
+            <ion-item button [detail]="true" (click)="formatPickerOpen.set(true)">
+              <ion-label>
+                <p>Formato</p>
+                <h3>{{ selectedFormatLabel() }}</h3>
+              </ion-label>
+            </ion-item>
+          </ion-list>
+        </div>
+
+        <ion-accordion-group class="csv-accordion">
+          <ion-accordion value="csv-format">
+            <ion-item slot="header">
+              <ion-label>Ver formato de columnas CSV</ion-label>
+            </ion-item>
+            <div class="ion-padding code-wrap" slot="content">
+              <code>date,description,amount,direction,type,reference</code>
+            </div>
+          </ion-accordion>
+        </ion-accordion-group>
+
+        <!-- Custom dropzone replacing native file input -->
+        <input
+          #fileInput
+          type="file"
+          hidden
+          accept=".csv,.pdf,.xlsx"
+          (change)="onFileSelected($event)"
+        />
+        @if (!fileName) {
+          <button type="button" class="dropzone" (click)="fileInput.click()">
+            <ion-icon name="cloud-upload-outline"></ion-icon>
+            <strong>Toca para seleccionar archivo</strong>
+            <span>CSV, PDF o XLSX</span>
+          </button>
+        } @else {
+          <div class="selected-file-card">
+            <ion-icon name="document-text-outline" class="file-icon"></ion-icon>
+            <div class="file-meta">
+              <strong>{{ fileName }}</strong>
+              <span class="tabular-nums">{{ formatFileSize(fileSizeBytes) }}</span>
+            </div>
+            <ion-button fill="clear" color="medium" (click)="clearFile()" aria-label="Quitar archivo">
+              <ion-icon slot="icon-only" name="close-circle-outline"></ion-icon>
+            </ion-button>
+          </div>
+        }
+
+        @if (statusMessage()) {
+          <p class="status-msg">{{ statusMessage() }}</p>
+        }
+
+        <ion-button
+          expand="block"
+          class="ion-margin-top"
+          [disabled]="!selectedAccountId || !contentBase64"
+          (click)="runPreview()"
+        >
+          Analizar archivo
+        </ion-button>
+
+        @if (preview(); as p) {
+          <ion-card [color]="!p.supported || p.alreadyImported ? 'warning' : undefined" class="ion-margin-top">
+            <ion-card-header>
+              <ion-card-title>Vista previa: {{ p.fileName }}</ion-card-title>
+            </ion-card-header>
+            <ion-card-content>
+              @if (p.errorMessage) {
+                <p>{{ p.errorMessage }}</p>
+              } @else {
+                <p class="tabular-nums">Encontrados: <strong>{{ p.totalFound }}</strong></p>
+                <p class="tabular-nums">
+                  Nuevos: <strong>{{ p.newCount }}</strong> ·
+                  Duplicados: <strong>{{ p.duplicateCount }}</strong> ·
+                  Pendientes: <strong>{{ p.pendingCount }}</strong>
+                </p>
+                <p class="tabular-nums">Ingresos nuevos: <strong>{{ formatCopMinor(p.newIncomeMinor) }}</strong></p>
+                <p class="tabular-nums">Gastos nuevos: <strong>{{ formatCopMinor(p.newExpenseMinor) }}</strong></p>
+                <ion-button
+                  expand="block"
+                  color="primary"
+                  class="ion-margin-top"
+                  [disabled]="!p.supported || p.alreadyImported"
+                  (click)="confirmImport()"
+                >
+                  Confirmar importación
+                </ion-button>
               }
-            </ion-select>
-          </ion-item>
-          <ion-item>
-            <ion-select label="Formato" labelPlacement="stacked" [(ngModel)]="selectedFormat">
-              <ion-select-option value="CSV">CSV (plantilla común)</ion-select-option>
-              <ion-select-option value="PDF_NEQUI">PDF Nequi</ion-select-option>
-              <ion-select-option value="PDF_NU">PDF Nu</ion-select-option>
-              <ion-select-option value="PDF_CAJA_SOCIAL">PDF Banco Caja Social</ion-select-option>
-              <ion-select-option value="XLSX">Excel XLSX (prioridad media)</ion-select-option>
-            </ion-select>
-          </ion-item>
-          <ion-note class="template-note">
-            Plantilla CSV: <code>date,description,amount,direction,type,reference</code>
-          </ion-note>
-          <input
-            type="file"
-            class="file-input"
-            accept=".csv,.pdf,.xlsx"
-            (change)="onFileSelected($event)"
-          />
-          @if (statusMessage()) {
-            <p class="status-msg">{{ statusMessage() }}</p>
-          }
-          <ion-button
-            expand="block"
-            class="ion-margin-top"
-            [disabled]="!selectedAccountId || !contentBase64"
-            (click)="runPreview()"
-          >
-            Analizar archivo
-          </ion-button>
-        </ion-card-content>
-      </ion-card>
+            </ion-card-content>
+          </ion-card>
+        }
 
-      @if (preview(); as p) {
-        <ion-card [color]="!p.supported || p.alreadyImported ? 'warning' : undefined">
-          <ion-card-header>
-            <ion-card-title>Vista previa: {{ p.fileName }}</ion-card-title>
-          </ion-card-header>
-          <ion-card-content>
-            @if (p.errorMessage) {
-              <p>{{ p.errorMessage }}</p>
-            } @else {
-              <p>Encontrados: <strong>{{ p.totalFound }}</strong></p>
-              <p>Nuevos: <strong>{{ p.newCount }}</strong> · Duplicados: <strong>{{ p.duplicateCount }}</strong> · Pendientes: <strong>{{ p.pendingCount }}</strong></p>
-              <p>Ingresos nuevos: <strong>{{ formatCopMinor(p.newIncomeMinor) }}</strong></p>
-              <p>Gastos nuevos: <strong>{{ formatCopMinor(p.newExpenseMinor) }}</strong></p>
-              <ion-button expand="block" color="primary" class="ion-margin-top" (click)="confirmImport()">
-                Confirmar importación atómica
-              </ion-button>
-            }
-          </ion-card-content>
-        </ion-card>
-      }
-
-      <ion-card>
-        <ion-card-header>
-          <ion-card-title>Historial de importaciones</ion-card-title>
-        </ion-card-header>
-        <ion-card-content>
+        <div class="section-label">Historial de importaciones</div>
+        <div class="grouped-card">
           @if (history().length === 0) {
-            <p class="empty">Sin importaciones registradas.</p>
+            <app-empty-state
+              icon="document-text-outline"
+              title="Sin importaciones aún"
+              description="Los extractos que importes aparecerán registrados aquí."
+            ></app-empty-state>
           } @else {
             <ion-list lines="full">
               @for (item of history(); track item.id) {
                 <ion-item>
                   <ion-label>
                     <h3>{{ item.fileName }}</h3>
-                    <p>{{ item.fileFormat }} · {{ item.importedCount }} movimientos</p>
+                    <p class="tabular-nums">{{ item.fileFormat }} · {{ item.importedCount }} movimientos</p>
                     <ion-note>{{ formatBogotaDateTime(item.createdAt) }}</ion-note>
                   </ion-label>
-                  <ion-badge slot="end" color="success">{{ item.status }}</ion-badge>
+                  <span class="pill-badge income" slot="end">Completada</span>
                 </ion-item>
               }
             </ion-list>
           }
-        </ion-card-content>
-      </ion-card>
+        </div>
+      </div>
+
+      <app-sheet-picker-modal
+        [isOpen]="accountPickerOpen()"
+        title="Seleccionar cuenta"
+        [options]="accountOptions()"
+        [selectedValue]="selectedAccountId"
+        (selected)="onAccountPicked($event)"
+        (dismissed)="accountPickerOpen.set(false)"
+      ></app-sheet-picker-modal>
+
+      <app-sheet-picker-modal
+        [isOpen]="formatPickerOpen()"
+        title="Seleccionar formato"
+        [options]="formatOptions"
+        [selectedValue]="selectedFormat"
+        (selected)="onFormatPicked($event)"
+        (dismissed)="formatPickerOpen.set(false)"
+      ></app-sheet-picker-modal>
     </ion-content>
   `,
   styles: [
     `
-      .file-input {
-        display: block;
-        margin-top: 14px;
-        width: 100%;
+      .page-wrap {
+        max-width: 600px;
+        margin: 0 auto;
+        padding-bottom: 24px;
       }
-      .template-note {
-        display: block;
-        margin-top: 10px;
+      .csv-accordion {
+        margin-bottom: 12px;
+        border-radius: 14px;
+        overflow: hidden;
+        border: 1px solid var(--app-border-subtle);
+      }
+      .code-wrap {
+        background: var(--app-surface-subtle);
+        overflow-x: auto;
+      }
+      .code-wrap code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      .dropzone {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 28px 16px;
+        border: 1.5px dashed var(--app-border-subtle);
+        border-radius: 16px;
+        background: var(--app-surface);
+        color: var(--ion-text-color);
+        cursor: pointer;
+      }
+      .dropzone ion-icon {
+        font-size: 32px;
+        color: var(--ion-color-primary);
+      }
+      .dropzone span {
+        font-size: 12px;
+        color: var(--app-text-secondary);
+      }
+      .selected-file-card {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 14px;
+        border-radius: 16px;
+        background: var(--app-surface);
+        border: 1px solid var(--app-border-subtle);
+      }
+      .file-icon {
+        font-size: 26px;
+        color: var(--ion-color-primary);
+      }
+      .file-meta {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .file-meta strong {
+        font-size: 14px;
+        overflow-wrap: anywhere;
+      }
+      .file-meta span {
+        font-size: 12px;
+        color: var(--app-text-secondary);
       }
       .status-msg {
         margin-top: 10px;
-        font-size: 0.9rem;
+        font-size: 13px;
         color: var(--ion-color-primary);
       }
-      .empty {
-        text-align: center;
-        color: var(--ion-color-medium);
+      .section-label {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--app-text-secondary);
+        margin: 20px 4px 6px;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
       }
     `,
   ],
 })
 export class ImportsPage implements OnInit {
   private readonly bridge = inject(FinanceBridgeService);
+  @ViewChild('fileInput') fileInput?: ElementRef<HTMLInputElement>;
 
   readonly accounts = signal<Account[]>([]);
   readonly history = signal<ImportHistoryRecord[]>([]);
   readonly preview = signal<StatementImportPreview | null>(null);
   readonly statusMessage = signal<string | null>(null);
+  readonly accountPickerOpen = signal(false);
+  readonly formatPickerOpen = signal(false);
 
   selectedAccountId = '';
   selectedFormat: StatementFormat = 'CSV';
   fileName = '';
+  fileSizeBytes = 0;
   contentBase64 = '';
 
-  readonly bankLabel = bankLabel;
+  readonly formatOptions: SheetPickerOption[] = [
+    { value: 'CSV', label: 'CSV (activo)', subtitle: 'Plantilla estándar de columnas' },
+    { value: 'PDF_NEQUI', label: 'PDF Nequi', subtitle: 'Sin soporte aún' },
+    { value: 'PDF_NU', label: 'PDF Nu', subtitle: 'Sin soporte aún' },
+    { value: 'PDF_CAJA_SOCIAL', label: 'PDF Banco Caja Social', subtitle: 'Sin soporte aún' },
+    { value: 'XLSX', label: 'Excel XLSX', subtitle: 'Sin soporte aún' },
+  ];
+
+  readonly accountOptions = computed<SheetPickerOption[]>(() =>
+    this.accounts().map((a) => ({
+      value: a.id,
+      label: formatAccountLabel(a.name, a.bankCode),
+      badgeText: bankShortCode(a.bankCode),
+      color: a.bankCode === 'NEQUI' ? '#db2777' : a.bankCode === 'NU' ? '#7c3aed' : '#1d4ed8',
+    })),
+  );
+
   readonly formatCopMinor = formatCopMinor;
   readonly formatBogotaDateTime = formatBogotaDateTime;
+
+  constructor() {
+    addIcons({ cloudUploadOutline, documentTextOutline, closeCircleOutline });
+  }
 
   async ngOnInit(): Promise<void> {
     await this.bridge.initialize();
@@ -205,8 +363,47 @@ export class ImportsPage implements OnInit {
       this.bridge.getImportHistory(),
     ]);
     this.accounts.set(accounts);
-    this.selectedAccountId = accounts[0]?.id ?? '';
+    this.selectedAccountId = accounts.length === 1 ? accounts[0].id : '';
     this.history.set(history);
+  }
+
+  selectedAccountLabel(): string {
+    const acc = this.accounts().find((a) => a.id === this.selectedAccountId);
+    return acc ? formatAccountLabel(acc.name, acc.bankCode) : 'Seleccionar cuenta';
+  }
+
+  selectedFormatLabel(): string {
+    return this.formatOptions.find((f) => f.value === this.selectedFormat)?.label ?? this.selectedFormat;
+  }
+
+  onAccountPicked(id: string): void {
+    this.selectedAccountId = id;
+    this.invalidatePreview();
+  }
+
+  onFormatPicked(format: string): void {
+    this.selectedFormat = format as StatementFormat;
+    this.invalidatePreview();
+  }
+
+  invalidatePreview(): void {
+    this.preview.set(null);
+    this.statusMessage.set(null);
+  }
+
+  clearFile(): void {
+    this.fileName = '';
+    this.fileSizeBytes = 0;
+    this.contentBase64 = '';
+    if (this.fileInput?.nativeElement) {
+      this.fileInput.nativeElement.value = '';
+    }
+    this.invalidatePreview();
+  }
+
+  formatFileSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
   }
 
   async onFileSelected(event: Event): Promise<void> {
@@ -214,6 +411,7 @@ export class ImportsPage implements OnInit {
     const file = input.files?.[0];
     if (!file) return;
     this.fileName = file.name;
+    this.fileSizeBytes = file.size;
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
     let binary = '';
@@ -222,18 +420,23 @@ export class ImportsPage implements OnInit {
     }
     this.contentBase64 = btoa(binary);
     this.preview.set(null);
-    this.statusMessage.set(`Archivo seleccionado: ${file.name}`);
+    this.statusMessage.set(null);
   }
 
   async runPreview(): Promise<void> {
-    this.statusMessage.set(null);
-    const result = await this.bridge.previewStatementImport({
-      accountId: this.selectedAccountId,
-      fileName: this.fileName,
-      format: this.selectedFormat,
-      contentBase64: this.contentBase64,
-    });
-    this.preview.set(result);
+    try {
+      this.statusMessage.set(null);
+      const result = await this.bridge.previewStatementImport({
+        accountId: this.selectedAccountId,
+        fileName: this.fileName,
+        format: this.selectedFormat,
+        contentBase64: this.contentBase64,
+      });
+      this.preview.set(result);
+    } catch (err) {
+      this.preview.set(null);
+      this.statusMessage.set(err instanceof Error ? err.message : 'Error analizando el archivo');
+    }
   }
 
   async confirmImport(): Promise<void> {

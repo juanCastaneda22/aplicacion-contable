@@ -127,6 +127,12 @@ export function sourceTypeLabel(sourceType: string): string {
       return 'Manual';
     case 'NOTIFICATION':
       return 'Notificación';
+    case 'NOTIFICATION_ASSISTED':
+      return 'Notificación asistida';
+    case 'SMS':
+      return 'SMS';
+    case 'SMS_ASSISTED':
+      return 'SMS asistido';
     case 'IMPORT_CSV':
       return 'Extracto CSV';
     case 'IMPORT_PDF':
@@ -138,6 +144,150 @@ export function sourceTypeLabel(sourceType: string): string {
     default:
       return sourceType;
   }
+}
+
+/**
+ * Formats account + bank name without repeating identical labels like "Nequi (Nequi)".
+ */
+export function accountDisplayLabel(accountName?: string | null, bankCode?: BankCode | string | null): string {
+  return formatAccountLabel(accountName, bankCode);
+}
+
+/**
+ * Formats account + bank name without repeating identical labels.
+ * - ("Nequi", "NEQUI") -> "Nequi"
+ * - ("Cuenta Nómina", "CAJA_SOCIAL") -> "Cuenta Nómina · Banco Caja Social"
+ */
+export function formatAccountLabel(accountName?: string | null, bankCode?: BankCode | string | null): string {
+  const name = accountName?.trim() || 'Cuenta';
+  const bank = bankCode ? bankLabel(bankCode) : '';
+  if (!bank) return name;
+  if (name.toLowerCase().includes(bank.toLowerCase())) return name;
+  return `${name} · ${bank}`;
+}
+
+export function bankShortCode(code?: BankCode | string | null): string {
+  switch (code) {
+    case 'NEQUI':
+      return 'N';
+    case 'NU':
+      return 'nu';
+    case 'CAJA_SOCIAL':
+      return 'BCS';
+    default:
+      return (code ?? 'B').slice(0, 2).toUpperCase();
+  }
+}
+
+export function priorityLabel(priority: number): string {
+  if (priority >= 95) return 'Alta';
+  if (priority >= 80) return 'Media';
+  return 'Baja';
+}
+
+/**
+ * Cleans verbose bank notification titles/bodies into concise human titles.
+ * Keeps the raw text untouched for the detail sheet modal.
+ */
+export function cleanTransactionTitle(raw: string, bankCode?: BankCode | string | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) {
+    return bankCode ? `Movimiento ${bankLabel(bankCode)}` : 'Movimiento';
+  }
+
+  // Remove emojis and decorative pictographs.
+  const withoutEmojis = trimmed
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const lower = withoutEmojis.toLowerCase();
+
+  // Handle common verbose Nequi/Nu notification patterns.
+  if (lower.includes('tu plata llegó con éxito') || lower.includes('envío exitoso, la plata ya está en el nequi destino')) {
+    return 'Envío por Nequi';
+  }
+  const sentToMatch = withoutEmojis.match(/([A-Za-zÁÉÍÓÚáéíóúÑñÜü]{2,}(?:\s+[A-Za-zÁÉÍÓÚáéíóúÑñÜü]{2,}){0,2})\s+te\s+envi[oó]/i);
+  if (sentToMatch) {
+    return `Ingreso de ${sentToMatch[1].trim()}`;
+  }
+
+  // If composed with " | ", keep the more descriptive segment.
+  const parts = withoutEmojis.split('|').map((p) => p.trim()).filter((p) => p.length > 0);
+  const candidate = parts.length > 1 ? parts[parts.length - 1] : withoutEmojis;
+  return candidate.replace(/[¡!]+/g, '').trim() || trimmed;
+}
+
+/**
+ * Formats a user-typed COP input with live thousands separators (e.g. "50000" -> "50.000").
+ */
+export function formatCopInputMask(raw: string): string {
+  if (!raw) return '';
+  const cleaned = raw.replace(/[^0-9,]/g, '');
+  if (!cleaned) return '';
+  const commaIdx = cleaned.indexOf(',');
+  const intPartRaw = commaIdx >= 0 ? cleaned.slice(0, commaIdx) : cleaned;
+  const fracPart = commaIdx >= 0 ? cleaned.slice(commaIdx + 1).replace(/,/g, '').slice(0, 2) : null;
+  const intDigits = intPartRaw.replace(/^0+(?=\d)/, '');
+  const formattedInt = intDigits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return fracPart !== null ? `${formattedInt || '0'},${fracPart}` : formattedInt;
+}
+
+/**
+ * Formats COP minor units into compact axis labels (e.g. $0, $500k, $1,5M).
+ */
+export function formatCompactCop(majorValue: number): string {
+  const abs = Math.abs(majorValue);
+  const sign = majorValue < 0 ? '-' : '';
+  if (abs === 0) return '$0';
+  if (abs >= 1_000_000) {
+    const m = abs / 1_000_000;
+    const text = Number.isInteger(m) ? String(m) : m.toFixed(1).replace('.', ',');
+    return `${sign}$${text}M`;
+  }
+  if (abs >= 1_000) {
+    const k = Math.round(abs / 1_000);
+    return `${sign}$${k}k`;
+  }
+  return `${sign}$${Math.round(abs)}`;
+}
+
+export function formatBogotaTime(utcMillis: number): string {
+  return new Intl.DateTimeFormat('es-CO', {
+    timeZone: 'America/Bogota',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(utcMillis));
+}
+
+export function formatRelativeDayHeader(utcMillis: number, nowMillis: number = Date.now()): string {
+  const dayKey = (ms: number) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Bogota',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ms));
+
+  const targetKey = dayKey(utcMillis);
+  const todayKey = dayKey(nowMillis);
+  const yesterdayKey = dayKey(nowMillis - 86_400_000);
+
+  const shortDate = new Intl.DateTimeFormat('es-CO', {
+    timeZone: 'America/Bogota',
+    day: 'numeric',
+    month: 'short',
+  }).format(new Date(utcMillis));
+
+  if (targetKey === todayKey) return `Hoy · ${shortDate}`;
+  if (targetKey === yesterdayKey) return `Ayer · ${shortDate}`;
+
+  return new Intl.DateTimeFormat('es-CO', {
+    timeZone: 'America/Bogota',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date(utcMillis));
 }
 
 export function monthBoundsUtc(year: number, monthZeroIndexed: number): { fromUtcMillis: number; toUtcMillis: number } {

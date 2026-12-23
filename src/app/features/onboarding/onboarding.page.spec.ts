@@ -29,12 +29,13 @@ describe('OnboardingPage', () => {
     fixture.detectChanges();
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).toContain('Registro automático');
+    expect(text).toContain('Bancos y notificaciones');
     expect(text).toContain('Nequi');
     expect(text).toContain('Nu');
     expect(text).toContain('Banco Caja Social');
     expect(text).toContain('Pendiente de validación de formato');
     expect(text).toContain('Simulación web');
+    expect(text).toContain('Falta validar el formato');
     expect(text).toContain(
       'Tus datos permanecen en tu dispositivo. No solicitamos credenciales bancarias.',
     );
@@ -85,8 +86,7 @@ describe('OnboardingPage', () => {
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('Ir al resumen');
-    expect(text).toContain('Ajustes de notificaciones');
-    expect(text).toContain('Permiso concedido · Pendiente de formatos validados');
+    expect(text).toContain('Sugerencias asistidas · Formatos por validar');
   });
 
   it('requests POST_NOTIFICATIONS permission when missing on Android', async () => {
@@ -163,6 +163,68 @@ describe('OnboardingPage', () => {
         id: 'ev-1',
         amountMinor: 5_000_000,
         categoryId: 'exp-alimentacion',
+      }),
+    );
+  });
+
+  it('pre-fills and submits edited inflow fields including description, account, type and category', async () => {
+    const inflowEv = {
+      id: 'ev-in-1',
+      bankCode: 'NEQUI' as const,
+      bankName: 'Nequi',
+      packageName: 'com.nequi.MobileApp',
+      sourceIdentifier: 'k-in-1',
+      detectedDirection: 'CREDIT' as const,
+      detectedType: 'INCOME' as const,
+      detectedAmountMinor: 15_000_000,
+      suggestedAccountId: 'acc-nequi',
+      suggestedCategoryId: 'inc-otros',
+      productHint: null,
+      redactedSummary: 'Ingreso de Juan Pérez',
+      senderName: 'Juan Pérez',
+      isPossibleSelfTransfer: false,
+      reference: 'ABC123',
+      reason: 'CONFIRMATION_REQUIRED',
+      status: 'PENDING' as const,
+      resolvedTransactionId: null,
+      notificationId: 10002,
+      postedAtUtcMillis: Date.now(),
+      missingFields: [] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
+    };
+    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [inflowEv] });
+    const resolveSpy = vi.spyOn(mockBridge, 'resolvePendingNotificationEvent').mockResolvedValue({
+      status: 'RESOLVED',
+      transactionId: 'tx-in-1',
+      event: { ...inflowEv, status: 'RESOLVED' },
+    });
+
+    const fixture = TestBed.createComponent(OnboardingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    comp.openCompleteModal(inflowEv);
+    expect(comp.completeAmount).toBe('150.000');
+    expect(comp.completeDescription).toBe('Ingreso de Juan Pérez');
+    expect(comp.completeAccountId).toBe('acc-nequi');
+    expect(comp.completeType).toBe('INCOME');
+
+    comp.completeType = 'TRANSFER';
+    comp.onCompleteTypeChange();
+    comp.completeDescription = 'Traspaso desde mi otra cuenta';
+    comp.completeCategoryId = 'inc-adicionales';
+    await comp.submitCompleteEvent();
+
+    expect(resolveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'ev-in-1',
+        amountMinor: 15_000_000,
+        description: 'Traspaso desde mi otra cuenta',
+        type: 'TRANSFER',
+        direction: 'CREDIT',
+        accountId: 'acc-nequi',
+        categoryId: 'inc-adicionales',
       }),
     );
   });

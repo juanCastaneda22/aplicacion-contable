@@ -1,13 +1,12 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
 import {
+  AlertController,
   IonBadge,
   IonButton,
   IonButtons,
-  IonCard,
-  IonCardContent,
-  IonCheckbox,
   IonChip,
   IonContent,
   IonHeader,
@@ -17,15 +16,40 @@ import {
   IonLabel,
   IonList,
   IonModal,
-  IonNote,
   IonSearchbar,
   IonSelect,
   IonSelectOption,
   IonTitle,
   IonToolbar,
+  IonCheckbox,
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
-import { addOutline, banOutline, createOutline, funnelOutline } from 'ionicons/icons';
+import {
+  addOutline,
+  bagHandleOutline,
+  banOutline,
+  carOutline,
+  cashOutline,
+  closeOutline,
+  createOutline,
+  ellipsisHorizontalCircleOutline,
+  flashOutline,
+  funnelOutline,
+  gameControllerOutline,
+  giftOutline,
+  homeOutline,
+  medkitOutline,
+  pawOutline,
+  pricetagOutline,
+  receiptOutline,
+  repeatOutline,
+  restaurantOutline,
+  schoolOutline,
+  storefrontOutline,
+  swapHorizontalOutline,
+  trendingUpOutline,
+  walletOutline,
+} from 'ionicons/icons';
 import { Subscription } from 'rxjs';
 import {
   Account,
@@ -38,10 +62,21 @@ import {
   TransactionType,
 } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
+import { EmptyStateComponent } from '../../shared/components/empty-state.component';
 import {
-  bankLabel,
+  SheetPickerModalComponent,
+  SheetPickerOption,
+} from '../../shared/components/sheet-picker-modal.component';
+import { PluralEsPipe } from '../../shared/pipes/plural-es.pipe';
+import {
+  bankShortCode,
+  cleanTransactionTitle,
+  formatAccountLabel,
   formatBogotaDateTime,
+  formatBogotaTime,
+  formatCopInputMask,
   formatCopMinor,
+  formatRelativeDayHeader,
   parseCopToMinor,
   sourceTypeLabel,
   toDateInputValue,
@@ -49,12 +84,20 @@ import {
   transactionTypeLabel,
 } from '../../shared/utils/format.utils';
 
+interface GroupedTransactions {
+  label: string;
+  items: Transaction[];
+}
+
 @Component({
   selector: 'app-transactions',
   standalone: true,
   imports: [
     CommonModule,
     FormsModule,
+    EmptyStateComponent,
+    SheetPickerModalComponent,
+    PluralEsPipe,
     IonHeader,
     IonToolbar,
     IonTitle,
@@ -65,13 +108,10 @@ import {
     IonSearchbar,
     IonCheckbox,
     IonChip,
-    IonCard,
-    IonCardContent,
     IonList,
     IonItem,
     IonLabel,
     IonBadge,
-    IonNote,
     IonModal,
     IonInput,
     IonSelect,
@@ -82,16 +122,23 @@ import {
       <ion-toolbar>
         <ion-title>Movimientos</ion-title>
         <ion-buttons slot="end">
-          <ion-button fill="clear" (click)="filtersOpen.set(!filtersOpen())">
+          <ion-button fill="clear" (click)="filtersOpen.set(!filtersOpen())" aria-label="Filtros">
             <ion-icon slot="icon-only" name="funnel-outline"></ion-icon>
           </ion-button>
-          <ion-button (click)="openCreate()" data-testid="add-tx-btn">
+          <ion-button
+            fill="solid"
+            color="primary"
+            size="small"
+            class="new-pill-btn"
+            (click)="openCreate()"
+            data-testid="add-tx-btn"
+          >
             <ion-icon slot="start" name="add-outline"></ion-icon>
             Nuevo
           </ion-button>
         </ion-buttons>
       </ion-toolbar>
-      <ion-toolbar>
+      <ion-toolbar class="search-toolbar">
         <ion-searchbar
           placeholder="Buscar movimientos..."
           [value]="searchText"
@@ -101,195 +148,296 @@ import {
     </ion-header>
 
     <ion-content class="ion-padding">
-      <div class="chips-row">
-        <ion-chip [outline]="filterType !== undefined" (click)="setQuickType(undefined)">Todos</ion-chip>
-        <ion-chip [outline]="filterType !== 'INCOME'" (click)="setQuickType('INCOME')">Ingresos</ion-chip>
-        <ion-chip [outline]="filterType !== 'EXPENSE'" (click)="setQuickType('EXPENSE')">Gastos</ion-chip>
-        <ion-chip [outline]="filterType !== 'TRANSFER'" (click)="setQuickType('TRANSFER')">Transf.</ion-chip>
-        <ion-chip [outline]="filterStatus !== 'PENDING'" color="warning" (click)="togglePendingOnly()">
-          Pendientes
-        </ion-chip>
+      <div class="page-wrap">
+        <div class="chips-scroll">
+          <ion-chip [outline]="filterType !== undefined || filterStatus !== undefined" (click)="setQuickType(undefined)">
+            Todos
+          </ion-chip>
+          <ion-chip [outline]="filterType !== 'INCOME'" (click)="setQuickType('INCOME')">
+            Ingresos
+          </ion-chip>
+          <ion-chip [outline]="filterType !== 'EXPENSE'" (click)="setQuickType('EXPENSE')">
+            Gastos
+          </ion-chip>
+          <ion-chip [outline]="filterType !== 'TRANSFER'" (click)="setQuickType('TRANSFER')">
+            Transferencias
+          </ion-chip>
+          <ion-chip [outline]="filterStatus !== 'PENDING'" color="warning" (click)="togglePendingOnly()">
+            {{ pendingCount() > 0 ? 'Pendientes (' + pendingCount() + ')' : 'Pendientes' }}
+          </ion-chip>
+        </div>
+
+        @if (filtersOpen()) {
+          <div class="grouped-card filters-box">
+            <ion-list lines="full">
+              <ion-item>
+                <ion-select label="Banco" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="filterBank" (ionChange)="loadTransactions()">
+                  <ion-select-option [value]="undefined">Todos</ion-select-option>
+                  <ion-select-option value="NEQUI">Nequi</ion-select-option>
+                  <ion-select-option value="NU">Nu</ion-select-option>
+                  <ion-select-option value="CAJA_SOCIAL">Banco Caja Social</ion-select-option>
+                </ion-select>
+              </ion-item>
+              <ion-item>
+                <ion-select label="Cuenta" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="filterAccountId" (ionChange)="loadTransactions()">
+                  <ion-select-option [value]="undefined">Todas</ion-select-option>
+                  @for (acc of accounts(); track acc.id) {
+                    <ion-select-option [value]="acc.id">{{ formatAccountLabel(acc.name, acc.bankCode) }}</ion-select-option>
+                  }
+                </ion-select>
+              </ion-item>
+              <ion-item>
+                <ion-select label="Categoría" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="filterCategoryId" (ionChange)="loadTransactions()">
+                  <ion-select-option [value]="undefined">Todas</ion-select-option>
+                  @for (cat of categories(); track cat.id) {
+                    <ion-select-option [value]="cat.id">{{ cat.name }}</ion-select-option>
+                  }
+                </ion-select>
+              </ion-item>
+              <ion-item>
+                <ion-input label="Desde" type="date" [(ngModel)]="filterFromDate" (ionChange)="loadTransactions()"></ion-input>
+              </ion-item>
+              <ion-item>
+                <ion-input label="Hasta" type="date" [(ngModel)]="filterToDate" (ionChange)="loadTransactions()"></ion-input>
+              </ion-item>
+            </ion-list>
+            <div class="filters-footer">
+              <ion-button fill="clear" size="small" (click)="clearFilters()">Limpiar filtros</ion-button>
+            </div>
+          </div>
+        }
+
+        <p class="count-label tabular-nums">
+          {{ transactions().length | pluralEs:'movimiento':'movimientos' }}
+        </p>
+
+        @if (transactions().length === 0) {
+          <div class="grouped-card">
+            <app-empty-state
+              icon="receipt-outline"
+              title="Sin movimientos para mostrar"
+              description="No hay registros que coincidan con los filtros seleccionados."
+              actionLabel="Limpiar filtros"
+              (actionClick)="clearFilters()"
+            ></app-empty-state>
+          </div>
+        } @else {
+          @for (group of groupedTransactions(); track group.label) {
+            <div class="day-header">{{ group.label }}</div>
+            <div class="grouped-card">
+              <ion-list lines="full">
+                @for (tx of group.items; track tx.id) {
+                  <ion-item
+                    button
+                    [detail]="false"
+                    [class.voided]="tx.status === 'REVERSED' || tx.status === 'REJECTED'"
+                    (click)="openDetail(tx)"
+                  >
+                    <div
+                      class="cat-circle"
+                      [style.background]="categoryColor(tx) + '20'"
+                      [style.color]="categoryColor(tx)"
+                      slot="start"
+                    >
+                      <ion-icon [name]="categoryIcon(tx)"></ion-icon>
+                    </div>
+                    <ion-label>
+                      <h2 class="tx-title-row">
+                        <span class="tx-title-text">{{ cleanTransactionTitle(tx.description, tx.bankCode) }}</span>
+                        @if (tx.status !== 'CONFIRMED') {
+                          <ion-badge [color]="statusColor(tx.status)">
+                            {{ transactionStatusLabel(tx.status) }}
+                          </ion-badge>
+                        }
+                      </h2>
+                      <p class="tx-sub">
+                        {{ formatAccountLabel(tx.accountName, tx.bankCode) }}
+                        · {{ tx.categoryName || transactionTypeLabel(tx.type) }}
+                        · {{ formatBogotaTime(tx.transactionAt) }}
+                        @if (isAutoSource(tx)) {
+                          <ion-icon name="flash-outline" class="auto-icon" aria-label="Automático"></ion-icon>
+                        }
+                      </p>
+                    </ion-label>
+                    <strong slot="end" class="tabular-nums amount-val" [class]="amountClass(tx)">
+                      {{ amountPrefix(tx) }}{{ formatCopMinor(tx.amountMinor) }}
+                    </strong>
+                  </ion-item>
+                }
+              </ion-list>
+            </div>
+          }
+        }
       </div>
 
-      @if (filtersOpen()) {
-        <ion-card class="filters-card">
-          <ion-card-content>
-            <ion-item>
-              <ion-select label="Banco" [(ngModel)]="filterBank" (ionChange)="loadTransactions()">
-                <ion-select-option [value]="undefined">Todos</ion-select-option>
-                <ion-select-option value="NEQUI">Nequi</ion-select-option>
-                <ion-select-option value="NU">Nu</ion-select-option>
-                <ion-select-option value="CAJA_SOCIAL">Banco Caja Social</ion-select-option>
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-select label="Cuenta" [(ngModel)]="filterAccountId" (ionChange)="loadTransactions()">
-                <ion-select-option [value]="undefined">Todas</ion-select-option>
-                @for (acc of accounts(); track acc.id) {
-                  <ion-select-option [value]="acc.id">{{ acc.name }}</ion-select-option>
-                }
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-select label="Categoría" [(ngModel)]="filterCategoryId" (ionChange)="loadTransactions()">
-                <ion-select-option [value]="undefined">Todas</ion-select-option>
-                @for (cat of categories(); track cat.id) {
-                  <ion-select-option [value]="cat.id">{{ cat.name }}</ion-select-option>
-                }
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-input label="Desde" type="date" [(ngModel)]="filterFromDate" (ionChange)="loadTransactions()"></ion-input>
-            </ion-item>
-            <ion-item>
-              <ion-input label="Hasta" type="date" [(ngModel)]="filterToDate" (ionChange)="loadTransactions()"></ion-input>
-            </ion-item>
-            <ion-button fill="clear" size="small" (click)="clearFilters()">Limpiar filtros</ion-button>
-          </ion-card-content>
-        </ion-card>
-      }
-
-      <p class="count-label">{{ transactions().length }} movimiento(s)</p>
-
-      @if (transactions().length === 0) {
-        <ion-card>
-          <ion-card-content class="empty-state">
-            <p>No hay movimientos para los filtros seleccionados.</p>
-          </ion-card-content>
-        </ion-card>
-      } @else {
-        <ion-list lines="full" class="tx-list">
-          @for (tx of transactions(); track tx.id) {
-            <ion-item [class.voided]="tx.status === 'REVERSED' || tx.status === 'REJECTED'">
-              <ion-label>
-                <h2>
-                  {{ tx.description }}
-                  @if (tx.status !== 'CONFIRMED') {
-                    <ion-badge [color]="statusColor(tx.status)">
-                      {{ transactionStatusLabel(tx.status) }}
-                    </ion-badge>
-                  }
-                </h2>
-                <p>
-                  {{ tx.accountName || 'Cuenta' }}
-                  @if (tx.bankCode) {
-                    ({{ bankLabel(tx.bankCode) }})
-                  }
-                  · {{ tx.categoryName || transactionTypeLabel(tx.type) }}
-                </p>
-                <ion-note>
-                  {{ formatBogotaDateTime(tx.transactionAt) }}
-                  @if (tx.sources && tx.sources.length > 0) {
-                    · Origen: {{ sourceTypeLabel(tx.sources[0].sourceType) }}
-                  }
-                  @if (tx.reference) {
-                    · Ref: {{ tx.reference }}
-                  }
-                </ion-note>
-              </ion-label>
-              <div slot="end" class="amount-col">
-                <strong [class]="amountClass(tx)">
+      <!-- Detail Sheet Modal -->
+      <ion-modal
+        class="sheet-picker"
+        [isOpen]="detailTx() !== null"
+        [breakpoints]="[0, 0.5, 0.75]"
+        [initialBreakpoint]="0.5"
+        handleBehavior="cycle"
+        (didDismiss)="detailTx.set(null)"
+      >
+        <ng-template>
+          <ion-header>
+            <ion-toolbar>
+              <ion-title>Detalle del movimiento</ion-title>
+              <ion-buttons slot="end">
+                <ion-button fill="clear" (click)="detailTx.set(null)" aria-label="Cerrar">
+                  <ion-icon slot="icon-only" name="close-outline"></ion-icon>
+                </ion-button>
+              </ion-buttons>
+            </ion-toolbar>
+          </ion-header>
+          @if (detailTx(); as tx) {
+            <ion-content class="ion-padding">
+              <div class="detail-amount-box">
+                <strong class="tabular-nums" [class]="amountClass(tx)">
                   {{ amountPrefix(tx) }}{{ formatCopMinor(tx.amountMinor) }}
                 </strong>
-                <div class="row-actions">
-                  <ion-button fill="clear" size="small" (click)="openEdit(tx)">
-                    <ion-icon slot="icon-only" name="create-outline"></ion-icon>
-                  </ion-button>
-                  @if (tx.status !== 'REVERSED') {
-                    <ion-button fill="clear" size="small" color="danger" (click)="onVoid(tx)">
-                      <ion-icon slot="icon-only" name="ban-outline"></ion-icon>
-                    </ion-button>
-                  }
-                </div>
+                <span class="pill-badge">{{ transactionStatusLabel(tx.status) }}</span>
               </div>
-            </ion-item>
+              <div class="grouped-card">
+                <ion-list lines="full">
+                  <ion-item>
+                    <ion-label>
+                      <p>Descripción original</p>
+                      <h3>{{ tx.description }}</h3>
+                    </ion-label>
+                  </ion-item>
+                  <ion-item>
+                    <ion-label>
+                      <p>Cuenta y fecha</p>
+                      <h3>{{ formatAccountLabel(tx.accountName, tx.bankCode) }} · {{ formatBogotaDateTime(tx.transactionAt) }}</h3>
+                    </ion-label>
+                  </ion-item>
+                  @if (tx.sources && tx.sources.length > 0) {
+                    <ion-item>
+                      <ion-label>
+                        <p>Origen</p>
+                        <h3>{{ sourceTypeLabel(tx.sources[0].sourceType) }}</h3>
+                      </ion-label>
+                    </ion-item>
+                  }
+                  @if (tx.reference) {
+                    <ion-item>
+                      <ion-label>
+                        <p>Referencia</p>
+                        <h3>{{ tx.reference }}</h3>
+                      </ion-label>
+                    </ion-item>
+                  }
+                </ion-list>
+              </div>
+              <div class="detail-actions">
+                <ion-button expand="block" (click)="editFromDetail(tx)">
+                  <ion-icon slot="start" name="create-outline"></ion-icon>
+                  Editar movimiento
+                </ion-button>
+                @if (tx.status !== 'REVERSED') {
+                  <ion-button expand="block" fill="outline" color="danger" (click)="voidFromDetail(tx)">
+                    <ion-icon slot="start" name="ban-outline"></ion-icon>
+                    Anular movimiento
+                  </ion-button>
+                }
+              </div>
+            </ion-content>
           }
-        </ion-list>
-      }
+        </ng-template>
+      </ion-modal>
 
+      <!-- Create / Edit Modal -->
       <ion-modal [isOpen]="modalOpen()" (didDismiss)="modalOpen.set(false)">
         <ng-template>
           <ion-header>
             <ion-toolbar>
               <ion-title>{{ editingId() ? 'Editar movimiento' : 'Nuevo movimiento' }}</ion-title>
               <ion-buttons slot="end">
-                <ion-button (click)="modalOpen.set(false)">Cerrar</ion-button>
+                <ion-button fill="clear" (click)="modalOpen.set(false)" aria-label="Cerrar">
+                  <ion-icon slot="icon-only" name="close-outline"></ion-icon>
+                </ion-button>
               </ion-buttons>
             </ion-toolbar>
           </ion-header>
           <ion-content class="ion-padding">
-            <ion-item>
-              <ion-select label="Cuenta" labelPlacement="stacked" [(ngModel)]="formAccountId">
-                @for (acc of accounts(); track acc.id) {
-                  <ion-select-option [value]="acc.id">{{ acc.name }} ({{ bankLabel(acc.bankCode) }})</ion-select-option>
+            <div class="grouped-card">
+              <ion-list lines="full">
+                <ion-item button [detail]="true" (click)="accountPickerOpen.set(true)">
+                  <ion-label>
+                    <p>Cuenta</p>
+                    <h3>{{ selectedAccountLabel() }}</h3>
+                  </ion-label>
+                </ion-item>
+                <ion-item>
+                  <ion-select label="Tipo" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formType" (ionChange)="onTypeChange()">
+                    <ion-select-option value="INCOME">Ingreso</ion-select-option>
+                    <ion-select-option value="EXPENSE">Gasto</ion-select-option>
+                    <ion-select-option value="TRANSFER">Transferencia</ion-select-option>
+                    <ion-select-option value="REFUND">Devolución</ion-select-option>
+                    <ion-select-option value="ADJUSTMENT">Ajuste</ion-select-option>
+                  </ion-select>
+                </ion-item>
+                <ion-item>
+                  <ion-select label="Dirección" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formDirection">
+                    <ion-select-option value="CREDIT">Entrada (crédito)</ion-select-option>
+                    <ion-select-option value="DEBIT">Salida (débito)</ion-select-option>
+                  </ion-select>
+                </ion-item>
+                <ion-item>
+                  <span slot="start" class="currency-prefix">$</span>
+                  <ion-input
+                    label="Valor (COP)"
+                    labelPlacement="stacked"
+                    type="text"
+                    inputmode="numeric"
+                    class="tabular-nums"
+                    placeholder="0"
+                    [ngModel]="formAmount"
+                    (ngModelChange)="onAmountInput($event)"
+                  ></ion-input>
+                </ion-item>
+                <ion-item button [detail]="true" (click)="categoryPickerOpen.set(true)">
+                  <ion-label>
+                    <p>Categoría</p>
+                    <h3>{{ selectedCategoryLabel() }}</h3>
+                  </ion-label>
+                </ion-item>
+                @if (editingId() && formCategoryId) {
+                  <ion-item lines="none">
+                    <ion-checkbox [(ngModel)]="saveFutureRule" labelPlacement="end">
+                      Guardar regla para futuras compras similares
+                    </ion-checkbox>
+                  </ion-item>
                 }
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-select label="Tipo" labelPlacement="stacked" [(ngModel)]="formType" (ionChange)="onTypeChange()">
-                <ion-select-option value="INCOME">Ingreso</ion-select-option>
-                <ion-select-option value="EXPENSE">Gasto</ion-select-option>
-                <ion-select-option value="TRANSFER">Transferencia</ion-select-option>
-                <ion-select-option value="REFUND">Devolución</ion-select-option>
-                <ion-select-option value="ADJUSTMENT">Ajuste</ion-select-option>
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-select label="Dirección" labelPlacement="stacked" [(ngModel)]="formDirection">
-                <ion-select-option value="CREDIT">Crédito (entrada / pago tarjeta)</ion-select-option>
-                <ion-select-option value="DEBIT">Débito (salida / compra tarjeta)</ion-select-option>
-              </ion-select>
-            </ion-item>
-            <ion-item>
-              <ion-input
-                label="Monto (COP)"
-                labelPlacement="stacked"
-                type="text"
-                placeholder="Ej. 85000"
-                [(ngModel)]="formAmount"
-              ></ion-input>
-            </ion-item>
-            <ion-item>
-              <ion-select label="Categoría" labelPlacement="stacked" [(ngModel)]="formCategoryId">
-                <ion-select-option [value]="''">Sin categoría</ion-select-option>
-                @for (cat of categories(); track cat.id) {
-                  <ion-select-option [value]="cat.id">{{ cat.name }}</ion-select-option>
-                }
-              </ion-select>
-            </ion-item>
-            @if (editingId() && formCategoryId) {
-              <ion-item lines="none">
-                <ion-checkbox [(ngModel)]="saveFutureRule" labelPlacement="end">
-                  Guardar regla para futuras compras similares
-                </ion-checkbox>
-              </ion-item>
-            }
-            <ion-item>
-              <ion-input
-                label="Descripción"
-                labelPlacement="stacked"
-                placeholder="Ej. Compra supermercado"
-                [(ngModel)]="formDescription"
-              ></ion-input>
-            </ion-item>
-            <ion-item>
-              <ion-input
-                label="Referencia (opcional)"
-                labelPlacement="stacked"
-                [(ngModel)]="formReference"
-              ></ion-input>
-            </ion-item>
-            <ion-item>
-              <ion-input label="Fecha" labelPlacement="stacked" type="date" [(ngModel)]="formDate"></ion-input>
-            </ion-item>
-            <ion-item>
-              <ion-select label="Estado" labelPlacement="stacked" [(ngModel)]="formStatus">
-                <ion-select-option value="CONFIRMED">Confirmado</ion-select-option>
-                <ion-select-option value="PENDING">Pendiente</ion-select-option>
-                <ion-select-option value="REVERSED">Anulado / Reversado</ion-select-option>
-                <ion-select-option value="REJECTED">Rechazado</ion-select-option>
-              </ion-select>
-            </ion-item>
+                <ion-item>
+                  <ion-input
+                    label="Descripción"
+                    labelPlacement="stacked"
+                    placeholder="Ej. Compra supermercado"
+                    [(ngModel)]="formDescription"
+                  ></ion-input>
+                </ion-item>
+                <ion-item>
+                  <ion-input
+                    label="Referencia (opcional)"
+                    labelPlacement="stacked"
+                    [(ngModel)]="formReference"
+                  ></ion-input>
+                </ion-item>
+                <ion-item>
+                  <ion-input label="Fecha" labelPlacement="stacked" type="date" [(ngModel)]="formDate"></ion-input>
+                </ion-item>
+                <ion-item>
+                  <ion-select label="Estado" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formStatus">
+                    <ion-select-option value="CONFIRMED">Confirmado</ion-select-option>
+                    <ion-select-option value="PENDING">Pendiente</ion-select-option>
+                    <ion-select-option value="REVERSED">Anulado / Reversado</ion-select-option>
+                    <ion-select-option value="REJECTED">Rechazado</ion-select-option>
+                  </ion-select>
+                </ion-item>
+              </ion-list>
+            </div>
             @if (formError()) {
               <p class="error-text">{{ formError() }}</p>
             }
@@ -299,71 +447,210 @@ import {
           </ion-content>
         </ng-template>
       </ion-modal>
+
+      <app-sheet-picker-modal
+        [isOpen]="accountPickerOpen()"
+        title="Seleccionar cuenta"
+        [options]="accountPickerOptions()"
+        [selectedValue]="formAccountId"
+        (selected)="formAccountId = $event"
+        (dismissed)="accountPickerOpen.set(false)"
+      ></app-sheet-picker-modal>
+
+      <app-sheet-picker-modal
+        [isOpen]="categoryPickerOpen()"
+        title="Seleccionar categoría"
+        [options]="categoryPickerOptions()"
+        [selectedValue]="formCategoryId"
+        (selected)="formCategoryId = $event"
+        (dismissed)="categoryPickerOpen.set(false)"
+      ></app-sheet-picker-modal>
     </ion-content>
   `,
   styles: [
     `
-      .chips-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-bottom: 10px;
+      .page-wrap {
+        max-width: 600px;
+        margin: 0 auto;
+        padding-bottom: 24px;
       }
-      .filters-card {
-        margin: 0 0 12px;
+      .search-toolbar {
+        --border-width: 0 0 1px 0;
+      }
+      .new-pill-btn {
+        --border-radius: 999px;
+        min-height: 34px;
+        font-size: 13px;
+      }
+      .chips-scroll {
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 8px;
+        padding-bottom: 6px;
+        margin-bottom: 8px;
+        scrollbar-width: none;
+      }
+      .chips-scroll::-webkit-scrollbar {
+        display: none;
+      }
+      .chips-scroll ion-chip {
+        flex-shrink: 0;
+        margin: 0;
+      }
+      .filters-box {
+        margin-bottom: 12px;
+      }
+      .filters-footer {
+        display: flex;
+        justify-content: flex-end;
+        padding: 4px 8px;
       }
       .count-label {
-        font-size: 0.85rem;
-        color: var(--ion-color-medium);
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--app-text-secondary);
         margin: 4px 4px 10px;
       }
-      .tx-list {
+      .day-header {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--app-text-secondary);
+        text-transform: capitalize;
+        margin: 14px 4px 6px;
+      }
+      .cat-circle {
+        width: 38px;
+        height: 38px;
         border-radius: 12px;
-        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .cat-circle ion-icon {
+        font-size: 19px;
+      }
+      .tx-title-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .tx-title-text {
+        font-size: 14.5px;
+        font-weight: 600;
+      }
+      .tx-sub {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        flex-wrap: wrap;
+      }
+      .auto-icon {
+        font-size: 13px;
+        color: var(--ion-color-primary);
       }
       .voided {
-        opacity: 0.6;
+        opacity: 0.55;
         text-decoration: line-through;
       }
-      .amount-col {
-        text-align: right;
-        display: flex;
-        flex-direction: column;
-        align-items: flex-end;
+      .amount-val {
+        font-size: 14.5px;
+        font-weight: 700;
       }
       .amount-income {
-        color: var(--ion-color-success);
+        color: var(--app-income);
       }
       .amount-expense {
-        color: var(--ion-color-danger);
+        color: var(--app-expense);
       }
       .amount-neutral {
-        color: var(--ion-color-medium-shade);
+        color: var(--app-text-secondary);
       }
-      .row-actions {
+      .detail-amount-box {
         display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        padding: 12px 0 16px;
       }
-      .empty-state {
-        text-align: center;
+      .detail-amount-box strong {
+        font-size: 30px;
+        font-weight: 800;
+      }
+      .detail-actions {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .currency-prefix {
+        font-size: 16px;
+        font-weight: 700;
+        color: var(--app-text-secondary);
+        margin-top: 16px;
+        margin-right: 4px;
       }
       .error-text {
-        color: var(--ion-color-danger);
+        color: var(--app-expense);
         margin: 12px 4px 0;
+        font-size: 13px;
       }
     `,
   ],
 })
 export class TransactionsPage implements OnInit, OnDestroy {
   private readonly bridge = inject(FinanceBridgeService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly alertCtrl = inject(AlertController);
   private sub?: Subscription;
+  private routeSub?: Subscription;
 
   readonly accounts = signal<Account[]>([]);
   readonly categories = signal<Category[]>([]);
   readonly transactions = signal<Transaction[]>([]);
+  readonly pendingCount = signal<number>(0);
   readonly filtersOpen = signal(false);
   readonly modalOpen = signal(false);
+  readonly detailTx = signal<Transaction | null>(null);
   readonly editingId = signal<string | null>(null);
   readonly formError = signal<string | null>(null);
+  readonly accountPickerOpen = signal(false);
+  readonly categoryPickerOpen = signal(false);
+
+  readonly groupedTransactions = computed<GroupedTransactions[]>(() => {
+    const map = new Map<string, Transaction[]>();
+    for (const tx of this.transactions()) {
+      const label = formatRelativeDayHeader(tx.transactionAt);
+      const bucket = map.get(label);
+      if (bucket) {
+        bucket.push(tx);
+      } else {
+        map.set(label, [tx]);
+      }
+    }
+    return [...map.entries()].map(([label, items]) => ({ label, items }));
+  });
+
+  readonly accountPickerOptions = computed<SheetPickerOption[]>(() =>
+    this.accounts().map((a) => ({
+      value: a.id,
+      label: formatAccountLabel(a.name, a.bankCode),
+      badgeText: bankShortCode(a.bankCode),
+      color: a.bankCode === 'NEQUI' ? '#db2777' : a.bankCode === 'NU' ? '#7c3aed' : '#1d4ed8',
+    })),
+  );
+
+  readonly categoryPickerOptions = computed<SheetPickerOption[]>(() => [
+    { value: '', label: 'Sin categoría', icon: 'pricetag-outline', color: '#9ca3af' },
+    ...this.categories().map((c) => ({
+      value: c.id,
+      label: c.name,
+      icon: c.icon,
+      color: c.color,
+    })),
+  ]);
 
   searchText = '';
   filterBank?: BankCode;
@@ -387,32 +674,78 @@ export class TransactionsPage implements OnInit, OnDestroy {
 
   readonly formatCopMinor = formatCopMinor;
   readonly formatBogotaDateTime = formatBogotaDateTime;
-  readonly bankLabel = bankLabel;
+  readonly formatBogotaTime = formatBogotaTime;
+  readonly formatAccountLabel = formatAccountLabel;
+  readonly cleanTransactionTitle = cleanTransactionTitle;
   readonly transactionTypeLabel = transactionTypeLabel;
   readonly transactionStatusLabel = transactionStatusLabel;
   readonly sourceTypeLabel = sourceTypeLabel;
 
   constructor() {
-    addIcons({ addOutline, createOutline, banOutline, funnelOutline });
+    addIcons({
+      addOutline,
+      createOutline,
+      banOutline,
+      funnelOutline,
+      closeOutline,
+      flashOutline,
+      receiptOutline,
+      pricetagOutline,
+      restaurantOutline,
+      carOutline,
+      homeOutline,
+      medkitOutline,
+      schoolOutline,
+      gameControllerOutline,
+      repeatOutline,
+      bagHandleOutline,
+      pawOutline,
+      cashOutline,
+      trendingUpOutline,
+      storefrontOutline,
+      giftOutline,
+      walletOutline,
+      swapHorizontalOutline,
+      ellipsisHorizontalCircleOutline,
+    });
   }
 
   async ngOnInit(): Promise<void> {
     await this.bridge.initialize();
     this.sub = this.bridge.transactionsChanged$.subscribe(() => void this.refreshAll());
+    this.routeSub = this.route.queryParamMap.subscribe((params) => {
+      if (params.get('resetFilters') === '1') {
+        this.filterBank = undefined;
+        this.filterAccountId = undefined;
+        this.filterCategoryId = undefined;
+        this.filterType = undefined;
+        this.filterFromDate = '';
+        this.filterToDate = '';
+        this.searchText = '';
+      }
+      const st = params.get('status');
+      if (st === 'PENDING') {
+        this.filterStatus = 'PENDING';
+        void this.loadTransactions();
+      }
+    });
     await this.refreshAll();
   }
 
   ngOnDestroy(): void {
     this.sub?.unsubscribe();
+    this.routeSub?.unsubscribe();
   }
 
   async refreshAll(): Promise<void> {
-    const [accounts, categories] = await Promise.all([
+    const [accounts, categories, openPending] = await Promise.all([
       this.bridge.getAccounts(false),
       this.bridge.getCategories(),
+      this.bridge.getTransactions({ status: 'PENDING' }),
     ]);
     this.accounts.set(accounts);
     this.categories.set(categories);
+    this.pendingCount.set(openPending.length);
     await this.loadTransactions();
   }
 
@@ -437,6 +770,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
 
   async setQuickType(type?: TransactionType): Promise<void> {
     this.filterType = type;
+    if (type === undefined) {
+      this.filterStatus = undefined;
+    }
     await this.loadTransactions();
   }
 
@@ -455,6 +791,51 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.filterToDate = '';
     this.searchText = '';
     await this.loadTransactions();
+  }
+
+  openDetail(tx: Transaction): void {
+    this.detailTx.set(tx);
+  }
+
+  editFromDetail(tx: Transaction): void {
+    this.detailTx.set(null);
+    this.openEdit(tx);
+  }
+
+  voidFromDetail(tx: Transaction): void {
+    this.detailTx.set(null);
+    void this.onVoid(tx);
+  }
+
+  onAmountInput(value: string): void {
+    this.formAmount = formatCopInputMask(value ?? '');
+  }
+
+  selectedAccountLabel(): string {
+    const acc = this.accounts().find((a) => a.id === this.formAccountId);
+    return acc ? formatAccountLabel(acc.name, acc.bankCode) : 'Seleccionar cuenta';
+  }
+
+  selectedCategoryLabel(): string {
+    if (!this.formCategoryId) return 'Sin categoría';
+    return this.categories().find((c) => c.id === this.formCategoryId)?.name ?? 'Sin categoría';
+  }
+
+  categoryIcon(tx: Transaction): string {
+    if (tx.type === 'TRANSFER') return 'swap-horizontal-outline';
+    const cat = this.categories().find((c) => c.id === tx.categoryId);
+    return cat?.icon ?? 'pricetag-outline';
+  }
+
+  categoryColor(tx: Transaction): string {
+    if (tx.type === 'TRANSFER') return '#6366f1';
+    const cat = this.categories().find((c) => c.id === tx.categoryId);
+    return cat?.color ?? '#9ca3af';
+  }
+
+  isAutoSource(tx: Transaction): boolean {
+    const src = tx.sources?.[0]?.sourceType?.toUpperCase() ?? '';
+    return src.includes('NOTIFICATION') || src.includes('SMS');
   }
 
   openCreate(): void {
@@ -477,7 +858,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.formAccountId = tx.accountId;
     this.formType = tx.type;
     this.formDirection = tx.direction;
-    this.formAmount = String(tx.amountMinor / 100);
+    this.formAmount = formatCopInputMask(String(tx.amountMinor / 100).replace('.', ','));
     this.formCategoryId = tx.categoryId ?? '';
     this.formDescription = tx.description;
     this.formReference = tx.reference ?? '';
@@ -549,6 +930,24 @@ export class TransactionsPage implements OnInit, OnDestroy {
   }
 
   async onVoid(tx: Transaction): Promise<void> {
+    const alert = await this.alertCtrl.create({
+      header: 'Anular movimiento',
+      message: `¿Deseas anular "${cleanTransactionTitle(tx.description, tx.bankCode)}" (${formatCopMinor(tx.amountMinor)})? Se excluirá de los saldos.`,
+      buttons: [
+        { text: 'Cancelar', role: 'cancel' },
+        {
+          text: 'Anular',
+          role: 'destructive',
+          handler: () => {
+            void this.performVoid(tx);
+          },
+        },
+      ],
+    });
+    await alert.present();
+  }
+
+  private async performVoid(tx: Transaction): Promise<void> {
     await this.bridge.voidTransaction(tx.id);
     await this.loadTransactions();
   }

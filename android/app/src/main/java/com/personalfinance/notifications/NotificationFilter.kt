@@ -45,11 +45,11 @@ class NotificationFilter(
 
         val normalized = normalize(combined)
 
-        if (OTP_PATTERN.containsMatchIn(normalized)) {
+        if (isSensitiveOtp(normalized)) {
             return FilterDecision.IgnoredSensitiveOtp
         }
 
-        if (NON_FINANCIAL_PATTERN.containsMatchIn(normalized)) {
+        if (isNonFinancial(normalized)) {
             return FilterDecision.IgnoredNonFinancial
         }
 
@@ -63,6 +63,17 @@ class NotificationFilter(
 
     companion object {
         private val DIACRITICS_PATTERN = Regex("\\p{InCombiningDiacriticalMarks}+")
+
+        fun normalizeForFilter(input: String): String {
+            val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
+            return DIACRITICS_PATTERN.replace(decomposed, "").lowercase()
+        }
+
+        fun isSensitiveOtp(normalizedText: String): Boolean =
+            OTP_PATTERN.containsMatchIn(normalizedText)
+
+        fun isNonFinancial(normalizedText: String): Boolean =
+            NON_FINANCIAL_PATTERN.containsMatchIn(normalizedText)
 
         private val OTP_PATTERN = Regex(
             pattern = """\b(otp|token|pin|clave\s+dinamica|codigo\s+de\s+verificacion|codigo\s+de\s+seguridad|codigo\s+temporal|codigo\s+unico|verification\s+code|security\s+code|clave\s+temporal|no\s+compartas\s+este\s+codigo|usa\s+el\s+codigo)\b""",

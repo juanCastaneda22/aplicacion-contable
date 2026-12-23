@@ -4,6 +4,7 @@ import {
   Account,
   BankCode,
   BankIntegrationStatus,
+  CajaSocialSmsConfig,
   Category,
   CategoryType,
   ClassificationRule,
@@ -94,6 +95,26 @@ export class FinanceBridgeService {
 
   async getPendingNotificationEvents(): Promise<PendingNotificationEvent[]> {
     return (await this.bridge.getPendingNotificationEvents()).events;
+  }
+
+  async getPendingNotificationEventById(id: string): Promise<PendingNotificationEvent | null> {
+    return (await this.bridge.getPendingNotificationEventById({ id })).event;
+  }
+
+  async getOpenPendingCount(): Promise<number> {
+    return (await this.bridge.getOpenPendingCount()).count;
+  }
+
+  async getCajaSocialSmsConfig(): Promise<CajaSocialSmsConfig> {
+    return this.bridge.getCajaSocialSmsConfig();
+  }
+
+  async setCajaSocialSmsConfig(input: {
+    enabled: boolean;
+    smsPackage: string;
+    senders: string[];
+  }): Promise<CajaSocialSmsConfig> {
+    return this.bridge.setCajaSocialSmsConfig(input);
   }
 
   async resolvePendingNotificationEvent(

@@ -2,6 +2,7 @@ import { PluginListenerHandle, WebPlugin, registerPlugin } from '@capacitor/core
 import {
   Account,
   BankCode,
+  CajaSocialSmsConfig,
   Category,
   CategoryExpenseBreakdown,
   CategoryType,
@@ -38,6 +39,14 @@ export interface FinanceBridgePlugin {
   getIntegrationStatus(): Promise<IntegrationStatus>;
   setEnabledBanks(options: { banks: BankCode[] }): Promise<IntegrationStatus>;
   getPendingNotificationEvents(): Promise<{ events: PendingNotificationEvent[] }>;
+  getPendingNotificationEventById(options: { id: string }): Promise<{ event: PendingNotificationEvent | null }>;
+  getOpenPendingCount(): Promise<{ count: number }>;
+  getCajaSocialSmsConfig(): Promise<CajaSocialSmsConfig>;
+  setCajaSocialSmsConfig(input: {
+    enabled: boolean;
+    smsPackage: string;
+    senders: string[];
+  }): Promise<CajaSocialSmsConfig>;
   resolvePendingNotificationEvent(
     input: ResolvePendingNotificationInput,
   ): Promise<ResolvePendingNotificationResult>;
@@ -133,6 +142,16 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
   private importHistory: ImportHistoryRecord[] = [];
   private reconciliations: ReconciliationRecord[] = [];
   private pendingEvents: PendingNotificationEvent[] = [];
+  private smsConfig: CajaSocialSmsConfig = {
+    enabled: false,
+    smsPackage: '',
+    senders: [],
+    availableApps: [
+      { packageName: 'com.google.android.apps.messaging', installed: false },
+      { packageName: 'com.samsung.android.messaging', installed: false },
+    ],
+    formatValidated: false,
+  };
 
   async getNotificationAccessStatus(): Promise<NotificationAccessStatus> {
     return { granted: false, connected: false, postNotificationsGranted: false, isSimulated: true };
@@ -146,6 +165,44 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
 
   async getPendingNotificationEvents(): Promise<{ events: PendingNotificationEvent[] }> {
     return { events: this.pendingEvents.filter((e) => e.status === 'PENDING').map((e) => ({ ...e })) };
+  }
+
+  async getPendingNotificationEventById(options: { id: string }): Promise<{ event: PendingNotificationEvent | null }> {
+    const found = this.pendingEvents.find((e) => e.id === options.id);
+    return { event: found ? { ...found } : null };
+  }
+
+  async getOpenPendingCount(): Promise<{ count: number }> {
+    const openEvents = this.pendingEvents.filter((e) => e.status === 'PENDING');
+    const sourceIds = new Set(openEvents.map((e) => e.sourceIdentifier));
+    const openTxs = this.transactions.filter(
+      (t) =>
+        t.status === 'PENDING' &&
+        !(t.sources ?? []).some((s) => sourceIds.has(s.sourceIdentifier)),
+    );
+    return { count: openEvents.length + openTxs.length };
+  }
+
+  async getCajaSocialSmsConfig(): Promise<CajaSocialSmsConfig> {
+    return {
+      ...this.smsConfig,
+      senders: [...this.smsConfig.senders],
+      availableApps: this.smsConfig.availableApps.map((a) => ({ ...a })),
+    };
+  }
+
+  async setCajaSocialSmsConfig(input: {
+    enabled: boolean;
+    smsPackage: string;
+    senders: string[];
+  }): Promise<CajaSocialSmsConfig> {
+    this.smsConfig = {
+      ...this.smsConfig,
+      enabled: input.enabled,
+      smsPackage: input.smsPackage.trim(),
+      senders: input.senders.map((s) => s.trim()).filter((s) => s.length > 0),
+    };
+    return this.getCajaSocialSmsConfig();
   }
 
   async resolvePendingNotificationEvent(

@@ -4,6 +4,7 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -14,6 +15,7 @@ import com.personalfinance.domain.deduplication.Sha256Hasher
 import com.personalfinance.integrations.BankParserRegistry
 import com.personalfinance.integrations.ParserResult
 import com.personalfinance.integrations.cajasocial.CajaSocialParser
+import com.personalfinance.integrations.cajasocial.CajaSocialSmsParser
 import com.personalfinance.integrations.nequi.NequiParser
 import com.personalfinance.integrations.nu.NuParser
 import com.personalfinance.repositories.AutomationRepository
@@ -36,6 +38,8 @@ class BankNotificationListenerService : NotificationListenerService() {
 
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var processor: NotificationProcessor
+    private lateinit var cajaSocialSmsParser: CajaSocialSmsParser
+    private lateinit var automationRepo: AutomationRepository
     private lateinit var diagnostics: NotificationDiagnosticsStore
     private lateinit var registry: AuthorizedBankRegistry
 
@@ -54,7 +58,8 @@ class BankNotificationListenerService : NotificationListenerService() {
         val parserRegistry = BankParserRegistry(
             listOf(NequiParser(), NuParser(), CajaSocialParser()),
         )
-        val automationRepo = AutomationRepository(FinanceDatabase.getInstance(applicationContext))
+        cajaSocialSmsParser = CajaSocialSmsParser()
+        automationRepo = AutomationRepository(FinanceDatabase.getInstance(applicationContext))
 
         processor = NotificationProcessor(
             filter = filter,
@@ -174,8 +179,15 @@ class BankNotificationListenerService : NotificationListenerService() {
     private fun enqueueStatusBarNotification(statusBarNotification: StatusBarNotification) {
         val pkg = statusBarNotification.packageName ?: return
         if (pkg == packageName) return
+        val isVerifiedBankPkg = registry.isPackageVerified(pkg)
+        val smsEnabled = AuthorizedBankRegistry.isCajaSocialSmsEnabled(applicationContext)
+        val configuredSmsApp = AuthorizedBankRegistry.loadCajaSocialSmsApp(applicationContext)
+        val isSmsPkg = smsEnabled &&
+            registry.isBankEnabled(BankCode.CAJA_SOCIAL) &&
+            configuredSmsApp.isNotEmpty() &&
+            pkg == configuredSmsApp
         // Fast-path reject unauthorized packages before reading notification extras.
-        if (!registry.isPackageVerified(pkg)) return
+        if (!isVerifiedBankPkg && !isSmsPkg) return
 
         val notification = statusBarNotification.notification ?: return
         val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
@@ -187,11 +199,18 @@ class BankNotificationListenerService : NotificationListenerService() {
         val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.mapNotNull { it?.toString()?.trim()?.takeIf { line -> line.isNotEmpty() } }
             ?: emptyList()
-        val text = if (!bigText.isNullOrBlank()) bigText else baseText
+        val messageLines = extractExtraMessageTexts(extras)
+        val allLines = if (messageLines.isNotEmpty()) messageLines else textLines
+        val text = when {
+            !bigText.isNullOrBlank() -> bigText
+            baseText.isNotBlank() -> baseText
+            messageLines.isNotEmpty() -> messageLines.last()
+            else -> ""
+        }
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
 
         val key = statusBarNotification.key ?: "$pkg:${statusBarNotification.postTime}"
-        val contentHash = Sha256Hasher.sha256Hex("$pkg|$title|$text|${textLines.joinToString("\n")}|$isGroupSummary")
+        val contentHash = Sha256Hasher.sha256Hex("$pkg|$title|$text|${allLines.joinToString("\n")}|$isGroupSummary")
         synchronized(recentFingerprints) {
             if (recentFingerprints[key] == contentHash) {
                 return
@@ -206,13 +225,89 @@ class BankNotificationListenerService : NotificationListenerService() {
             subText = subText,
             postedAtUtcMillis = statusBarNotification.postTime,
             notificationKey = key,
-            textLines = textLines,
+            textLines = allLines,
             isGroupSummary = isGroupSummary,
         )
 
         executor.execute {
-            runCatching { processor.process(raw) }
-                .onFailure { Log.w(TAG, "processing error type=${it.javaClass.simpleName}") }
+            runCatching {
+                if (isSmsPkg && !isVerifiedBankPkg) {
+                    processCajaSocialSms(raw)
+                } else {
+                    processor.process(raw)
+                }
+            }.onFailure { Log.w(TAG, "processing error type=${it.javaClass.simpleName}") }
+        }
+    }
+
+    private fun extractExtraMessageTexts(extras: Bundle): List<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return emptyList()
+        @Suppress("DEPRECATION")
+        val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
+        return messages.mapNotNull { parcel ->
+            (parcel as? Bundle)?.getCharSequence("text")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    private fun processCajaSocialSms(raw: RawBankNotification) {
+        val senders = AuthorizedBankRegistry.loadCajaSocialSmsSenders(applicationContext)
+        val smsParser = CajaSocialSmsParser(validatedSenders = senders)
+        when (val result = smsParser.parse(raw)) {
+            is ParserResult.PendingReview -> {
+                val recorded = automationRepo.recordPendingNotificationEvent(
+                    bankCode = BankCode.CAJA_SOCIAL,
+                    packageName = "SMS",
+                    sourceIdentifier = result.sourceIdentifier,
+                    postedAtUtcMillis = raw.postedAtUtcMillis,
+                    pending = result,
+                )
+                if (recorded is PendingEventRecordResult.Inserted) {
+                    AssistedNotificationManager.showPendingEventNotification(
+                        applicationContext,
+                        recorded.event,
+                    )
+                    FinanceBridgePlugin.notifyTransactionsChanged()
+                }
+                diagnostics.recordEvent(
+                    bankCode = BankCode.CAJA_SOCIAL,
+                    outcome = ProcessingOutcome.PENDING_REVIEW,
+                    reason = result.reason,
+                    timestampUtcMillis = raw.postedAtUtcMillis,
+                )
+            }
+            is ParserResult.Ignored -> {
+                // Never persist personal messages, promos, OTPs, or unauthorized senders.
+                Log.d(TAG, "sms ignored reason=${result.reason}")
+            }
+            is ParserResult.Parsed -> {
+                // Safety fallback: SMS always goes through confirmation pending inbox.
+                val pending = ParserResult.PendingReview(
+                    bank = BankCode.CAJA_SOCIAL,
+                    reason = "SMS_CONFIRMATION_REQUIRED",
+                    transactionAtUtcMillis = result.movement.transactionAtUtcMillis,
+                    sourceIdentifier = result.movement.sourceIdentifier,
+                    detectedDirection = result.movement.direction,
+                    detectedType = result.movement.type,
+                    detectedAmountMinor = result.movement.amountMinor,
+                    productHint = result.movement.productHint,
+                    redactedSummary = result.movement.description,
+                    reference = result.movement.reference,
+                )
+                val recorded = automationRepo.recordPendingNotificationEvent(
+                    bankCode = BankCode.CAJA_SOCIAL,
+                    packageName = "SMS",
+                    sourceIdentifier = pending.sourceIdentifier,
+                    postedAtUtcMillis = raw.postedAtUtcMillis,
+                    pending = pending,
+                )
+                if (recorded is PendingEventRecordResult.Inserted) {
+                    AssistedNotificationManager.showPendingEventNotification(
+                        applicationContext,
+                        recorded.event,
+                    )
+                    FinanceBridgePlugin.notifyTransactionsChanged()
+                }
+            }
         }
     }
 
