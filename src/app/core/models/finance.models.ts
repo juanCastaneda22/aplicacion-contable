@@ -1,0 +1,327 @@
+export type BankCode = 'NEQUI' | 'NU' | 'CAJA_SOCIAL';
+
+export type BankValidationStatus = 'VERIFIED' | 'PENDING_SAMPLES';
+
+export type TransactionDirection = 'CREDIT' | 'DEBIT';
+
+export type TransactionType = 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'REFUND' | 'ADJUSTMENT';
+
+export type TransactionStatus = 'PENDING' | 'CONFIRMED' | 'REVERSED' | 'REJECTED';
+
+export type AccountType = 'SAVINGS' | 'DEPOSIT' | 'CREDIT_CARD';
+
+export type CategoryType = 'INCOME' | 'EXPENSE';
+
+export interface NotificationAccessStatus {
+  granted: boolean;
+  connected: boolean;
+  postNotificationsGranted?: boolean;
+  isSimulated?: boolean;
+}
+
+export interface PendingNotificationEvent {
+  id: string;
+  bankCode: BankCode;
+  bankName: string;
+  packageName: string;
+  sourceIdentifier: string;
+  detectedDirection: TransactionDirection | null;
+  detectedType: TransactionType | null;
+  detectedAmountMinor: number | null;
+  suggestedAccountId: string | null;
+  suggestedCategoryId: string | null;
+  productHint: string | null;
+  redactedSummary: string;
+  reference: string | null;
+  reason: string;
+  status: 'PENDING' | 'RESOLVED' | 'DISMISSED';
+  resolvedTransactionId: string | null;
+  notificationId: number;
+  postedAtUtcMillis: number;
+  missingFields: ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[];
+}
+
+export interface ResolvePendingNotificationInput {
+  id: string;
+  amountMinor?: number;
+  accountId?: string;
+  direction?: TransactionDirection;
+  type?: TransactionType;
+  categoryId?: string;
+  description?: string;
+}
+
+export interface ResolvePendingNotificationResult {
+  status: 'RESOLVED' | 'STILL_MISSING_FIELDS';
+  transactionId?: string;
+  event: PendingNotificationEvent;
+  missingFields?: ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[];
+}
+
+export interface BankIntegrationStatus {
+  code: BankCode;
+  name: string;
+  enabled: boolean;
+  packageVerified: boolean;
+  packageInstalled?: boolean;
+  rulesValidated?: boolean;
+  validationStatus: BankValidationStatus;
+  processedCount?: number;
+  pendingCount?: number;
+  lastOutcome?: string | null;
+  lastReason?: string | null;
+  lastEventAtUtcMillis?: number | null;
+}
+
+export interface IntegrationStatus {
+  banks: BankIntegrationStatus[];
+  isSimulated?: boolean;
+}
+
+export interface Account {
+  id: string;
+  bankCode: BankCode;
+  name: string;
+  type: AccountType;
+  initialBalanceMinor: number;
+  cutoffDate: number;
+  currentBalanceMinor: number;
+  currency: 'COP';
+  archived: boolean;
+}
+
+export interface CreateAccount {
+  bankCode: BankCode;
+  name: string;
+  type: AccountType;
+  initialBalanceMinor: number;
+  cutoffDate: number;
+  currency?: 'COP';
+}
+
+export interface UpdateAccount {
+  id: string;
+  bankCode?: BankCode;
+  name?: string;
+  type?: AccountType;
+  initialBalanceMinor?: number;
+  cutoffDate?: number;
+  archived?: boolean;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  type: CategoryType;
+  icon: string;
+  color: string;
+  isSystem: boolean;
+}
+
+export interface CreateCategory {
+  name: string;
+  type: CategoryType;
+  icon: string;
+  color: string;
+}
+
+export interface UpdateCategory {
+  id: string;
+  name?: string;
+  icon?: string;
+  color?: string;
+}
+
+export interface TransactionSource {
+  id: string;
+  sourceType: string;
+  sourceIdentifier: string;
+  createdAt: number;
+}
+
+export interface Transaction {
+  id: string;
+  accountId: string;
+  categoryId: string | null;
+  direction: TransactionDirection;
+  type: TransactionType;
+  amountMinor: number;
+  currency: 'COP';
+  description: string;
+  reference: string | null;
+  transactionAt: number;
+  status: TransactionStatus;
+  createdAt: number;
+  updatedAt: number;
+  bankCode?: BankCode | null;
+  accountName?: string | null;
+  categoryName?: string | null;
+  sources?: TransactionSource[];
+}
+
+export interface TransactionFilters {
+  bankCode?: BankCode;
+  accountId?: string;
+  categoryId?: string;
+  type?: TransactionType;
+  status?: TransactionStatus;
+  fromUtcMillis?: number;
+  toUtcMillis?: number;
+  search?: string;
+  includeArchivedAccounts?: boolean;
+}
+
+export interface CreateTransaction {
+  accountId: string;
+  categoryId?: string;
+  direction: TransactionDirection;
+  type: TransactionType;
+  amountMinor: number;
+  currency?: 'COP';
+  description: string;
+  reference?: string;
+  transactionAt: number;
+  status?: TransactionStatus;
+  sourceType?: string;
+  sourceIdentifier?: string;
+}
+
+export interface UpdateTransaction {
+  id: string;
+  accountId?: string;
+  categoryId?: string;
+  direction?: TransactionDirection;
+  type?: TransactionType;
+  description?: string;
+  status?: TransactionStatus;
+  amountMinor?: number;
+  reference?: string;
+  transactionAt?: number;
+}
+
+export interface DashboardFilters {
+  fromUtcMillis?: number;
+  toUtcMillis?: number;
+}
+
+export interface MonthlyComparisonPoint {
+  monthKey: string;
+  label: string;
+  incomeMinor: number;
+  expenseMinor: number;
+}
+
+export interface CategoryExpenseBreakdown {
+  categoryId: string;
+  categoryName: string;
+  color: string;
+  amountMinor: number;
+}
+
+export interface DashboardSummary {
+  availableCashMinor: number;
+  totalDebtMinor: number;
+  incomeMinor: number;
+  expenseMinor: number;
+  netFlowMinor: number;
+  savingsRatePercent: number;
+  assetsMinor: number;
+  liabilitiesMinor: number;
+  netWorthMinor: number;
+  balanceLabel: string;
+  accounts: Account[];
+  monthlyComparison: MonthlyComparisonPoint[];
+  expensesByCategory: CategoryExpenseBreakdown[];
+}
+
+export type RuleMatchType = 'EXACT' | 'CONTAINS' | 'REGEX';
+
+export interface ClassificationRule {
+  id: string;
+  pattern: string;
+  matchType: RuleMatchType;
+  categoryId: string;
+  priority: number;
+  enabled: boolean;
+}
+
+export interface CreateClassificationRule {
+  pattern: string;
+  matchType?: RuleMatchType;
+  categoryId: string;
+  priority?: number;
+}
+
+export interface SuggestedTransfer {
+  id: string;
+  debitTransactionId: string;
+  creditTransactionId: string;
+  debitAccountId: string;
+  creditAccountId: string;
+  debitAccountName: string;
+  creditAccountName: string;
+  amountMinor: number;
+  transactionAt: number;
+  isCreditCardPayment: boolean;
+  confidence: 'HIGH' | 'SUGGESTED';
+  status: 'SUGGESTED' | 'CONFIRMED' | 'REJECTED';
+}
+
+export type StatementFormat = 'CSV' | 'PDF_NEQUI' | 'PDF_NU' | 'PDF_CAJA_SOCIAL' | 'XLSX';
+
+export interface StatementImportInput {
+  accountId: string;
+  fileName: string;
+  format: StatementFormat;
+  contentBase64: string;
+}
+
+export interface StatementImportPreview {
+  fileName: string;
+  format: StatementFormat;
+  fileHashSha256: string;
+  alreadyImported: boolean;
+  supported: boolean;
+  errorMessage: string | null;
+  totalFound: number;
+  newCount: number;
+  duplicateCount: number;
+  pendingCount: number;
+  newIncomeMinor: number;
+  newExpenseMinor: number;
+}
+
+export interface ImportHistoryRecord {
+  id: string;
+  accountId: string;
+  fileName: string;
+  fileFormat: string;
+  fileHashSha256: string;
+  status: string;
+  importedCount: number;
+  createdAt: number;
+}
+
+export interface ReconciliationPreview {
+  accountId: string;
+  accountName: string;
+  realBalanceMinor: number;
+  calculatedBalanceMinor: number;
+  differenceMinor: number;
+  pendingTransactionsCount: number;
+  suggestedAdjustmentDirection: TransactionDirection | null;
+  suggestedAdjustmentAmountMinor: number;
+}
+
+export interface ReconciliationRecord {
+  id: string;
+  accountId: string;
+  accountName: string | null;
+  reconciledAt: number;
+  realBalanceMinor: number;
+  calculatedBalanceMinor: number;
+  differenceMinor: number;
+  adjustmentTransactionId: string | null;
+  notes: string | null;
+  createdAt: number;
+}

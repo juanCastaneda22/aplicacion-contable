@@ -40,11 +40,11 @@ Para cada muestra proporcionada por el usuario se debe validar:
 
 | Banco | `packageName` | Estado | Versión Android validada |
 | --- | --- | --- | --- |
-| Nequi | *Pendiente* | No registrado | *Pendiente* |
-| Nu | *Pendiente* | No registrado | *Pendiente* |
-| Banco Caja Social | *Pendiente* | No registrado | *Pendiente* |
+| Nequi | `com.nequi.MobileApp` | Verificado en Google Play y dispositivo real (`RF8X10FWKNB`) | Android 17 |
+| Nu | `com.nu.production` | Verificado en Google Play y dispositivo real (`RF8X10FWKNB`) | Android 17 |
+| Banco Caja Social | `com.bcs.retail` | Verificado en Google Play y dispositivo real (`RF8X10FWKNB`) | Android 17 |
 
-Hasta recibir muestras reales verificadas, `AuthorizedBankRegistry` mantiene el mapa de paquetes verificados vacío para no capturar aplicaciones incorrectas ni asumir compatibilidad no probada.
+Los paquetes oficiales están registrados en `AuthorizedBankRegistry.DEFAULT_OFFICIAL_PACKAGES` (compartido por el filtro y los parsers). Sin embargo, **las reglas de parseo de texto permanecen vacías (`PENDING_SAMPLES`) hasta validar muestras reales anonimizadas** de cada banco; no se inventan formatos ni se marca `VERIFIED` sin evidencia real.
 
 ## Nota de cobertura
 La captura mediante notificaciones Android (`NotificationListenerService`) no garantiza el 100 % de los movimientos. En Fase 3 se complementará con importación de extractos y conciliación bancaria.

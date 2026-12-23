@@ -1,5 +1,8 @@
-import { Component } from '@angular/core';
+import { Component, NgZone, OnDestroy, OnInit, inject } from '@angular/core';
+import { Router } from '@angular/router';
 import { IonApp, IonRouterOutlet } from '@ionic/angular/standalone';
+import { Subscription } from 'rxjs';
+import { FinanceBridgeService } from './core/services/finance-bridge.service';
 
 @Component({
   selector: 'app-root',
@@ -11,4 +14,31 @@ import { IonApp, IonRouterOutlet } from '@ionic/angular/standalone';
     </ion-app>
   `,
 })
-export class AppComponent {}
+export class AppComponent implements OnInit, OnDestroy {
+  private readonly bridge = inject(FinanceBridgeService);
+  private readonly router = inject(Router);
+  private readonly ngZone = inject(NgZone);
+  private sub?: Subscription;
+
+  async ngOnInit(): Promise<void> {
+    await this.bridge.initialize();
+    this.sub = this.bridge.openPendingEvent$.subscribe((eventId) => {
+      this.ngZone.run(() => {
+        void this.router.navigate(['/onboarding'], {
+          queryParams: { pendingEventId: eventId },
+        });
+      });
+    });
+
+    const launchEventId = await this.bridge.consumePendingLaunchEvent();
+    if (launchEventId) {
+      await this.router.navigate(['/onboarding'], {
+        queryParams: { pendingEventId: launchEventId },
+      });
+    }
+  }
+
+  ngOnDestroy(): void {
+    this.sub?.unsubscribe();
+  }
+}

@@ -1,0 +1,824 @@
+package com.personalfinance.bridge
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import com.getcapacitor.JSArray
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
+import com.personalfinance.database.FinanceDatabase
+import com.personalfinance.domain.classification.RuleMatchType
+import com.personalfinance.importers.StatementFormat
+import com.personalfinance.integrations.BankParserRegistry
+import com.personalfinance.integrations.cajasocial.CajaSocialParser
+import com.personalfinance.integrations.nequi.NequiParser
+import com.personalfinance.integrations.nu.NuParser
+import com.personalfinance.notifications.AssistedNotificationManager
+import com.personalfinance.notifications.AuthorizedBankRegistry
+import com.personalfinance.notifications.BankCode
+import com.personalfinance.notifications.BankNotificationListenerService
+import com.personalfinance.notifications.NotificationDiagnosticsStore
+import com.personalfinance.repositories.AccountRecord
+import com.personalfinance.repositories.AccountType
+import com.personalfinance.repositories.AutomationRepository
+import com.personalfinance.repositories.CategoryRecord
+import com.personalfinance.repositories.CategoryType
+import com.personalfinance.repositories.CreateAccountInput
+import com.personalfinance.repositories.CreateCategoryInput
+import com.personalfinance.repositories.CreateTransactionInput
+import com.personalfinance.repositories.DashboardQuery
+import com.personalfinance.repositories.FinanceRepository
+import com.personalfinance.repositories.PendingNotificationEventView
+import com.personalfinance.repositories.PendingResolutionResult
+import com.personalfinance.repositories.RoomFinanceRepository
+import com.personalfinance.repositories.TransactionDirection
+import com.personalfinance.repositories.TransactionQuery
+import com.personalfinance.repositories.TransactionRecord
+import com.personalfinance.repositories.TransactionStatus
+import com.personalfinance.repositories.TransactionType
+import com.personalfinance.repositories.UpdateAccountInput
+import com.personalfinance.repositories.UpdateCategoryInput
+import com.personalfinance.repositories.UpdateTransactionInput
+import java.lang.ref.WeakReference
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+
+/**
+ * Native Capacitor bridge backed by encrypted Room/SQLite (SQLCipher + Android Keystore).
+ * All DB operations execute off the main thread. Never logs sensitive financial payloads.
+ */
+@CapacitorPlugin(
+    name = "FinanceBridge",
+    permissions = [
+        Permission(
+            alias = "postNotifications",
+            strings = [Manifest.permission.POST_NOTIFICATIONS],
+        ),
+    ],
+)
+class FinanceBridgePlugin : Plugin() {
+
+    private lateinit var registry: AuthorizedBankRegistry
+    private lateinit var parserRegistry: BankParserRegistry
+    private lateinit var diagnostics: NotificationDiagnosticsStore
+    private lateinit var repository: FinanceRepository
+    private lateinit var automation: AutomationRepository
+    private val dbExecutor = Executors.newSingleThreadExecutor()
+
+    override fun load() {
+        super.load()
+        registry = AuthorizedBankRegistry.createDefault(context)
+        parserRegistry = BankParserRegistry(
+            listOf(NequiParser(), NuParser(), CajaSocialParser()),
+        )
+        diagnostics = NotificationDiagnosticsStore(context)
+        val db = FinanceDatabase.getInstance(context)
+        val roomRepo = RoomFinanceRepository(db)
+        repository = roomRepo
+        automation = AutomationRepository(db, roomRepo)
+        activeInstances.add(WeakReference(this))
+    }
+
+    override fun handleOnDestroy() {
+        activeInstances.removeAll { it.get() == null || it.get() === this }
+        dbExecutor.shutdown()
+        super.handleOnDestroy()
+    }
+
+    @PluginMethod
+    fun getNotificationAccessStatus(call: PluginCall) {
+        val granted = BankNotificationListenerService.isNotificationAccessGranted(context)
+        if (granted && !BankNotificationListenerService.isConnected()) {
+            BankNotificationListenerService.requestRebindIfNeeded(context)
+        }
+        val connected = granted && BankNotificationListenerService.isConnected()
+        val postGranted = AssistedNotificationManager.hasPostNotificationsPermission(context)
+        call.resolve(
+            JSObject()
+                .put("granted", granted)
+                .put("connected", connected)
+                .put("postNotificationsGranted", postGranted)
+                .put("isSimulated", false),
+        )
+    }
+
+    @PluginMethod
+    fun requestPostNotificationsPermission(call: PluginCall) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            AssistedNotificationManager.hasPostNotificationsPermission(context)
+        ) {
+            call.resolve(JSObject().put("granted", true))
+            return
+        }
+        requestPermissionForAlias("postNotifications", call, "onPostNotificationsPermissionResult")
+    }
+
+    @PermissionCallback
+    private fun onPostNotificationsPermissionResult(call: PluginCall) {
+        val granted = AssistedNotificationManager.hasPostNotificationsPermission(context)
+        call.resolve(JSObject().put("granted", granted))
+    }
+
+    @PluginMethod
+    fun getPendingNotificationEvents(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getPendingNotificationEvents().forEach { arr.put(it.toJsObject()) }
+            JSObject().put("events", arr)
+        }
+    }
+
+    @PluginMethod
+    fun resolvePendingNotificationEvent(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val eventId = call.requireString("id")
+            val amountMinor = call.optionalLong("amountMinor")
+            val accountId = call.getString("accountId")
+            val direction = call.getString("direction")?.let { TransactionDirection.valueOf(it.uppercase()) }
+            val type = call.getString("type")?.let { TransactionType.valueOf(it.uppercase()) }
+            val categoryId = call.getString("categoryId")
+            val description = call.getString("description")
+
+            when (
+                val res = automation.resolvePendingNotificationEvent(
+                    eventId = eventId,
+                    amountMinor = amountMinor,
+                    accountId = accountId,
+                    direction = direction,
+                    type = type,
+                    categoryId = categoryId,
+                    description = description,
+                )
+            ) {
+                is PendingResolutionResult.Resolved -> {
+                    AssistedNotificationManager.cancelNotification(context, res.event.notificationId)
+                    JSObject()
+                        .put("status", "RESOLVED")
+                        .put("transactionId", res.transactionId)
+                        .put("event", res.event.toJsObject())
+                }
+                is PendingResolutionResult.StillMissingFields -> {
+                    AssistedNotificationManager.showPendingEventNotification(context, res.event)
+                    val missingArr = JSArray()
+                    res.missingFields.forEach { missingArr.put(it) }
+                    JSObject()
+                        .put("status", "STILL_MISSING_FIELDS")
+                        .put("event", res.event.toJsObject())
+                        .put("missingFields", missingArr)
+                }
+                is PendingResolutionResult.InvalidInput -> throw IllegalArgumentException(res.message)
+                is PendingResolutionResult.NotFoundOrClosed ->
+                    throw NoSuchElementException("Pending event not found or already closed: ${res.eventId}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun dismissPendingNotificationEvent(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val id = call.requireString("id")
+            val dismissed = automation.dismissPendingNotificationEvent(id)
+                ?: throw NoSuchElementException("Pending event not found: $id")
+            AssistedNotificationManager.cancelNotification(context, dismissed.notificationId)
+            JSObject().put("ok", true)
+        }
+    }
+
+    @PluginMethod
+    fun consumePendingLaunchEvent(call: PluginCall) {
+        val eventId = consumeQueuedPendingEventId()
+        call.resolve(JSObject().put("eventId", eventId))
+    }
+
+    @PluginMethod
+    fun openNotificationSettings(call: PluginCall) {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun getIntegrationStatus(call: PluginCall) {
+        call.resolve(buildIntegrationStatus())
+    }
+
+    @PluginMethod
+    fun setEnabledBanks(call: PluginCall) {
+        val banksArray = call.getArray("banks")
+        if (banksArray == null) {
+            call.reject("Missing required array parameter: banks")
+            return
+        }
+        val parsed = mutableSetOf<BankCode>()
+        for (i in 0 until banksArray.length()) {
+            val raw = banksArray.optString(i, "")
+            val code = BankCode.fromCode(raw)
+            if (code == null) {
+                call.reject("Invalid bank code: $raw")
+                return
+            }
+            parsed.add(code)
+        }
+        AuthorizedBankRegistry.saveEnabledBanks(context, parsed)
+        call.resolve(buildIntegrationStatus())
+    }
+
+    @PluginMethod
+    fun getAccounts(call: PluginCall) {
+        val includeArchived = call.getBoolean("includeArchived", false) ?: false
+        runDb(call) {
+            val arr = JSArray()
+            repository.getAccounts(includeArchived).forEach { arr.put(it.toJsObject()) }
+            JSObject().put("accounts", arr)
+        }
+    }
+
+    @PluginMethod
+    fun createAccount(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val input = CreateAccountInput(
+                bankCode = call.requireString("bankCode"),
+                name = call.requireString("name"),
+                type = AccountType.valueOf(call.requireString("type").uppercase()),
+                initialBalanceMinor = call.requireLong("initialBalanceMinor"),
+                cutoffDate = call.requireLong("cutoffDate"),
+                currency = call.getString("currency") ?: "COP",
+            )
+            repository.createAccount(input).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun updateAccount(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val input = UpdateAccountInput(
+                id = call.requireString("id"),
+                bankCode = call.getString("bankCode"),
+                name = call.getString("name"),
+                type = call.getString("type")?.let { AccountType.valueOf(it.uppercase()) },
+                initialBalanceMinor = call.optionalLong("initialBalanceMinor"),
+                cutoffDate = call.optionalLong("cutoffDate"),
+                archived = call.getBoolean("archived"),
+            )
+            repository.updateAccount(input).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun archiveAccount(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val id = call.requireString("id")
+            val archived = call.getBoolean("archived", true) ?: true
+            repository.archiveAccount(id, archived).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun getCategories(call: PluginCall) {
+        val type = call.getString("type")?.let { CategoryType.valueOf(it.uppercase()) }
+        runDb(call) {
+            val arr = JSArray()
+            repository.getCategories(type).forEach { arr.put(it.toJsObject()) }
+            JSObject().put("categories", arr)
+        }
+    }
+
+    @PluginMethod
+    fun createCategory(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val input = CreateCategoryInput(
+                name = call.requireString("name"),
+                type = CategoryType.valueOf(call.requireString("type").uppercase()),
+                icon = call.requireString("icon"),
+                color = call.requireString("color"),
+            )
+            repository.createCategory(input).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun updateCategory(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val input = UpdateCategoryInput(
+                id = call.requireString("id"),
+                name = call.getString("name"),
+                icon = call.getString("icon"),
+                color = call.getString("color"),
+            )
+            repository.updateCategory(input).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun getTransactions(call: PluginCall) {
+        runDb(call) {
+            val query = TransactionQuery(
+                bankCode = call.getString("bankCode"),
+                accountId = call.getString("accountId"),
+                categoryId = call.getString("categoryId"),
+                type = call.getString("type")?.let { TransactionType.valueOf(it.uppercase()) },
+                status = call.getString("status")?.let { TransactionStatus.valueOf(it.uppercase()) },
+                fromUtcMillis = call.optionalLong("fromUtcMillis"),
+                toUtcMillis = call.optionalLong("toUtcMillis"),
+                search = call.getString("search"),
+                includeArchivedAccounts = call.getBoolean("includeArchivedAccounts", false) ?: false,
+            )
+            val arr = JSArray()
+            repository.getTransactions(query).forEach { arr.put(it.toJsObject()) }
+            JSObject().put("transactions", arr)
+        }
+    }
+
+    @PluginMethod
+    fun createTransaction(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val statusRaw = call.getString("status") ?: TransactionStatus.CONFIRMED.name
+            val input = CreateTransactionInput(
+                accountId = call.requireString("accountId"),
+                categoryId = call.getString("categoryId"),
+                direction = TransactionDirection.valueOf(call.requireString("direction").uppercase()),
+                type = TransactionType.valueOf(call.requireString("type").uppercase()),
+                amountMinor = call.requireLong("amountMinor"),
+                currency = call.getString("currency") ?: "COP",
+                description = call.requireString("description"),
+                reference = call.getString("reference"),
+                transactionAt = call.requireLong("transactionAt"),
+                status = TransactionStatus.valueOf(statusRaw.uppercase()),
+                sourceType = call.getString("sourceType") ?: "MANUAL",
+                sourceIdentifier = call.getString("sourceIdentifier"),
+            )
+            repository.createTransaction(input).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun updateTransaction(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val input = UpdateTransactionInput(
+                id = call.requireString("id"),
+                accountId = call.getString("accountId"),
+                categoryId = call.getString("categoryId"),
+                direction = call.getString("direction")?.let { TransactionDirection.valueOf(it.uppercase()) },
+                type = call.getString("type")?.let { TransactionType.valueOf(it.uppercase()) },
+                description = call.getString("description"),
+                status = call.getString("status")?.let { TransactionStatus.valueOf(it.uppercase()) },
+                amountMinor = call.optionalLong("amountMinor"),
+                reference = call.getString("reference"),
+                transactionAt = call.optionalLong("transactionAt"),
+            )
+            repository.updateTransaction(input).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun voidTransaction(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            repository.voidTransaction(call.requireString("id")).toJsObject()
+        }
+    }
+
+    @PluginMethod
+    fun getClassificationRules(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getClassificationRules().forEach {
+                arr.put(
+                    JSObject()
+                        .put("id", it.id)
+                        .put("pattern", it.pattern)
+                        .put("matchType", it.matchType.name)
+                        .put("categoryId", it.categoryId)
+                        .put("priority", it.priority)
+                        .put("enabled", it.enabled),
+                )
+            }
+            JSObject().put("rules", arr)
+        }
+    }
+
+    @PluginMethod
+    fun createClassificationRule(call: PluginCall) {
+        runDb(call) {
+            val matchType = call.getString("matchType")?.let { RuleMatchType.valueOf(it.uppercase()) }
+                ?: RuleMatchType.CONTAINS
+            val priority = call.getInt("priority", 95) ?: 95
+            val created = automation.createClassificationRule(
+                pattern = call.requireString("pattern"),
+                matchType = matchType,
+                categoryId = call.requireString("categoryId"),
+                priority = priority,
+            )
+            JSObject()
+                .put("id", created.id)
+                .put("pattern", created.pattern)
+                .put("matchType", created.matchType.name)
+                .put("categoryId", created.categoryId)
+                .put("priority", created.priority)
+                .put("enabled", created.enabled)
+        }
+    }
+
+    @PluginMethod
+    fun getSuggestedTransfers(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getSuggestedTransfers().forEach {
+                arr.put(
+                    JSObject()
+                        .put("id", it.id)
+                        .put("debitTransactionId", it.debitTransactionId)
+                        .put("creditTransactionId", it.creditTransactionId)
+                        .put("debitAccountId", it.debitAccountId)
+                        .put("creditAccountId", it.creditAccountId)
+                        .put("debitAccountName", it.debitAccountName)
+                        .put("creditAccountName", it.creditAccountName)
+                        .put("amountMinor", it.amountMinor)
+                        .put("transactionAt", it.transactionAt)
+                        .put("isCreditCardPayment", it.isCreditCardPayment)
+                        .put("confidence", it.confidence)
+                        .put("status", it.status),
+                )
+            }
+            JSObject().put("transfers", arr)
+        }
+    }
+
+    @PluginMethod
+    fun confirmTransfer(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            automation.confirmTransfer(call.requireString("id"))
+            JSObject().put("ok", true)
+        }
+    }
+
+    @PluginMethod
+    fun dismissTransfer(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            automation.dismissTransfer(call.requireString("id"))
+            JSObject().put("ok", true)
+        }
+    }
+
+    @PluginMethod
+    fun previewStatementImport(call: PluginCall) {
+        runDb(call) {
+            val preview = automation.previewStatementImport(
+                accountId = call.requireString("accountId"),
+                fileName = call.requireString("fileName"),
+                format = StatementFormat.valueOf(call.requireString("format").uppercase()),
+                contentBase64 = call.requireString("contentBase64"),
+            )
+            JSObject()
+                .put("fileName", preview.fileName)
+                .put("format", preview.format.name)
+                .put("fileHashSha256", preview.fileHashSha256)
+                .put("alreadyImported", preview.alreadyImported)
+                .put("supported", preview.supported)
+                .put("errorMessage", preview.errorMessage)
+                .put("totalFound", preview.totalFound)
+                .put("newCount", preview.newCount)
+                .put("duplicateCount", preview.duplicateCount)
+                .put("pendingCount", preview.pendingCount)
+                .put("newIncomeMinor", preview.newIncomeMinor)
+                .put("newExpenseMinor", preview.newExpenseMinor)
+        }
+    }
+
+    @PluginMethod
+    fun confirmStatementImport(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val record = automation.confirmStatementImport(
+                accountId = call.requireString("accountId"),
+                fileName = call.requireString("fileName"),
+                format = StatementFormat.valueOf(call.requireString("format").uppercase()),
+                contentBase64 = call.requireString("contentBase64"),
+            )
+            JSObject()
+                .put("id", record.id)
+                .put("accountId", record.accountId)
+                .put("fileName", record.fileName)
+                .put("fileFormat", record.fileFormat)
+                .put("fileHashSha256", record.fileHashSha256)
+                .put("status", record.status)
+                .put("importedCount", record.importedCount)
+                .put("createdAt", record.createdAt)
+        }
+    }
+
+    @PluginMethod
+    fun getImportHistory(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getImportHistory().forEach {
+                arr.put(
+                    JSObject()
+                        .put("id", it.id)
+                        .put("accountId", it.accountId)
+                        .put("fileName", it.fileName)
+                        .put("fileFormat", it.fileFormat)
+                        .put("fileHashSha256", it.fileHashSha256)
+                        .put("status", it.status)
+                        .put("importedCount", it.importedCount)
+                        .put("createdAt", it.createdAt),
+                )
+            }
+            JSObject().put("imports", arr)
+        }
+    }
+
+    @PluginMethod
+    fun previewReconciliation(call: PluginCall) {
+        runDb(call) {
+            val p = automation.previewReconciliation(
+                accountId = call.requireString("accountId"),
+                realBalanceMinor = call.requireLong("realBalanceMinor"),
+            )
+            JSObject()
+                .put("accountId", p.accountId)
+                .put("accountName", p.accountName)
+                .put("realBalanceMinor", p.realBalanceMinor)
+                .put("calculatedBalanceMinor", p.calculatedBalanceMinor)
+                .put("differenceMinor", p.differenceMinor)
+                .put("pendingTransactionsCount", p.pendingTransactionsCount)
+                .put("suggestedAdjustmentDirection", p.suggestedAdjustmentDirection?.name)
+                .put("suggestedAdjustmentAmountMinor", p.suggestedAdjustmentAmountMinor)
+        }
+    }
+
+    @PluginMethod
+    fun confirmReconciliation(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val r = automation.confirmReconciliation(
+                accountId = call.requireString("accountId"),
+                realBalanceMinor = call.requireLong("realBalanceMinor"),
+                applyAdjustment = call.getBoolean("applyAdjustment", false) ?: false,
+                notes = call.getString("notes"),
+            )
+            JSObject()
+                .put("id", r.id)
+                .put("accountId", r.accountId)
+                .put("accountName", r.accountName)
+                .put("reconciledAt", r.reconciledAt)
+                .put("realBalanceMinor", r.realBalanceMinor)
+                .put("calculatedBalanceMinor", r.calculatedBalanceMinor)
+                .put("differenceMinor", r.differenceMinor)
+                .put("adjustmentTransactionId", r.adjustmentTransactionId)
+                .put("notes", r.notes)
+                .put("createdAt", r.createdAt)
+        }
+    }
+
+    @PluginMethod
+    fun getReconciliations(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getReconciliations(call.getString("accountId")).forEach {
+                arr.put(
+                    JSObject()
+                        .put("id", it.id)
+                        .put("accountId", it.accountId)
+                        .put("accountName", it.accountName)
+                        .put("reconciledAt", it.reconciledAt)
+                        .put("realBalanceMinor", it.realBalanceMinor)
+                        .put("calculatedBalanceMinor", it.calculatedBalanceMinor)
+                        .put("differenceMinor", it.differenceMinor)
+                        .put("adjustmentTransactionId", it.adjustmentTransactionId)
+                        .put("notes", it.notes)
+                        .put("createdAt", it.createdAt),
+                )
+            }
+            JSObject().put("reconciliations", arr)
+        }
+    }
+
+    @PluginMethod
+    fun getDashboard(call: PluginCall) {
+        runDb(call) {
+            val query = DashboardQuery(
+                fromUtcMillis = call.optionalLong("fromUtcMillis"),
+                toUtcMillis = call.optionalLong("toUtcMillis"),
+            )
+            val data = repository.getDashboard(query)
+            val accountsArr = JSArray()
+            data.accounts.forEach { accountsArr.put(it.toJsObject()) }
+
+            val monthlyArr = JSArray()
+            data.monthlyComparison.forEach {
+                monthlyArr.put(
+                    JSObject()
+                        .put("monthKey", it.monthKey)
+                        .put("label", it.label)
+                        .put("incomeMinor", it.incomeMinor)
+                        .put("expenseMinor", it.expenseMinor),
+                )
+            }
+
+            val catArr = JSArray()
+            data.expensesByCategory.forEach {
+                catArr.put(
+                    JSObject()
+                        .put("categoryId", it.categoryId)
+                        .put("categoryName", it.categoryName)
+                        .put("color", it.color)
+                        .put("amountMinor", it.amountMinor),
+                )
+            }
+
+            JSObject()
+                .put("availableCashMinor", data.availableCashMinor)
+                .put("totalDebtMinor", data.totalDebtMinor)
+                .put("incomeMinor", data.incomeMinor)
+                .put("expenseMinor", data.expenseMinor)
+                .put("netFlowMinor", data.netFlowMinor)
+                .put("savingsRatePercent", data.savingsRatePercent)
+                .put("assetsMinor", data.assetsMinor)
+                .put("liabilitiesMinor", data.liabilitiesMinor)
+                .put("netWorthMinor", data.netWorthMinor)
+                .put("balanceLabel", data.balanceLabel)
+                .put("accounts", accountsArr)
+                .put("monthlyComparison", monthlyArr)
+                .put("expensesByCategory", catArr)
+        }
+    }
+
+    internal fun emitTransactionsChanged() {
+        notifyListeners(EVENT_TRANSACTIONS_CHANGED, JSObject())
+    }
+
+    internal fun emitOpenPendingEvent(eventId: String) {
+        notifyListeners(EVENT_OPEN_PENDING_EVENT, JSObject().put("eventId", eventId))
+    }
+
+    private fun runDb(
+        call: PluginCall,
+        notifyChanged: Boolean = false,
+        block: () -> JSObject,
+    ) {
+        dbExecutor.execute {
+            runCatching(block)
+                .onSuccess { result ->
+                    if (notifyChanged) emitTransactionsChanged()
+                    call.resolve(result)
+                }
+                .onFailure { err ->
+                    call.reject(err.message ?: "Database operation failed")
+                }
+        }
+    }
+
+    private fun buildIntegrationStatus(): JSObject {
+        val enabled = AuthorizedBankRegistry.loadEnabledBanks(context)
+        val banks = JSArray()
+        BankCode.entries.forEach { bank ->
+            val packageVerified = registry.isBankVerified(bank)
+            val packageInstalled = registry.isBankAppInstalled(bank)
+            val rulesValidated = parserRegistry.hasValidatedRules(bank)
+            val fullyVerified = packageVerified && rulesValidated
+            val diag = diagnostics.readForBank(bank)
+            banks.put(
+                JSObject()
+                    .put("code", bank.name)
+                    .put("name", bank.displayName)
+                    .put("enabled", enabled.contains(bank))
+                    .put("packageVerified", packageVerified)
+                    .put("packageInstalled", packageInstalled)
+                    .put("rulesValidated", rulesValidated)
+                    .put("validationStatus", if (fullyVerified) "VERIFIED" else "PENDING_SAMPLES")
+                    .put("processedCount", diag.processedCount)
+                    .put("pendingCount", diag.pendingCount)
+                    .put("lastOutcome", diag.lastOutcome)
+                    .put("lastReason", diag.lastReason)
+                    .put("lastEventAtUtcMillis", diag.lastEventAtUtcMillis),
+            )
+        }
+        return JSObject()
+            .put("banks", banks)
+            .put("isSimulated", false)
+    }
+
+    private fun PluginCall.requireString(key: String): String =
+        getString(key)?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("$key is required")
+
+    private fun PluginCall.optionalLong(key: String): Long? {
+        val raw = data.opt(key) ?: return null
+        if (raw === org.json.JSONObject.NULL) return null
+        return when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull()
+            else -> null
+        }
+    }
+
+    private fun PluginCall.requireLong(key: String): Long =
+        optionalLong(key) ?: throw IllegalArgumentException("$key is required")
+
+    private fun PendingNotificationEventView.toJsObject(): JSObject {
+        val missingArr = JSArray()
+        missingFields.forEach { missingArr.put(it) }
+        return JSObject()
+            .put("id", id)
+            .put("bankCode", bankCode)
+            .put("bankName", bankName)
+            .put("packageName", packageName)
+            .put("sourceIdentifier", sourceIdentifier)
+            .put("detectedDirection", detectedDirection)
+            .put("detectedType", detectedType)
+            .put("detectedAmountMinor", detectedAmountMinor)
+            .put("suggestedAccountId", suggestedAccountId)
+            .put("suggestedCategoryId", suggestedCategoryId)
+            .put("productHint", productHint)
+            .put("redactedSummary", redactedSummary)
+            .put("reference", reference)
+            .put("reason", reason)
+            .put("status", status)
+            .put("resolvedTransactionId", resolvedTransactionId)
+            .put("notificationId", notificationId)
+            .put("postedAtUtcMillis", postedAtUtcMillis)
+            .put("missingFields", missingArr)
+    }
+
+    private fun AccountRecord.toJsObject(): JSObject =
+        JSObject()
+            .put("id", id)
+            .put("bankCode", bankCode)
+            .put("name", name)
+            .put("type", type.name)
+            .put("initialBalanceMinor", initialBalanceMinor)
+            .put("cutoffDate", cutoffDate)
+            .put("currentBalanceMinor", currentBalanceMinor)
+            .put("currency", currency)
+            .put("archived", archived)
+
+    private fun CategoryRecord.toJsObject(): JSObject =
+        JSObject()
+            .put("id", id)
+            .put("name", name)
+            .put("type", type.name)
+            .put("icon", icon)
+            .put("color", color)
+            .put("isSystem", isSystem)
+
+    private fun TransactionRecord.toJsObject(): JSObject {
+        val sourcesArr = JSArray()
+        sources.forEach {
+            sourcesArr.put(
+                JSObject()
+                    .put("id", it.id)
+                    .put("sourceType", it.sourceType)
+                    .put("sourceIdentifier", it.sourceIdentifier)
+                    .put("createdAt", it.createdAt),
+            )
+        }
+        return JSObject()
+            .put("id", id)
+            .put("accountId", accountId)
+            .put("categoryId", categoryId)
+            .put("direction", direction.name)
+            .put("type", type.name)
+            .put("amountMinor", amountMinor)
+            .put("currency", currency)
+            .put("description", description)
+            .put("reference", reference)
+            .put("transactionAt", transactionAt)
+            .put("status", status.name)
+            .put("createdAt", createdAt)
+            .put("updatedAt", updatedAt)
+            .put("bankCode", bankCode)
+            .put("accountName", accountName)
+            .put("categoryName", categoryName)
+            .put("sources", sourcesArr)
+    }
+
+    companion object {
+        const val EVENT_TRANSACTIONS_CHANGED = "transactionsChanged"
+        const val EVENT_OPEN_PENDING_EVENT = "openPendingEvent"
+        private val activeInstances = CopyOnWriteArrayList<WeakReference<FinanceBridgePlugin>>()
+
+        @Volatile
+        private var queuedPendingEventId: String? = null
+
+        fun notifyTransactionsChanged() {
+            activeInstances.forEach { ref -> ref.get()?.emitTransactionsChanged() }
+        }
+
+        fun dispatchOpenPendingEvent(eventId: String) {
+            queuedPendingEventId = eventId
+            activeInstances.forEach { ref -> ref.get()?.emitOpenPendingEvent(eventId) }
+        }
+
+        fun consumeQueuedPendingEventId(): String? {
+            val id = queuedPendingEventId
+            queuedPendingEventId = null
+            return id
+        }
+    }
+}
