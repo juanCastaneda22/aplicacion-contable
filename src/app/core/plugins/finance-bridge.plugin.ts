@@ -16,8 +16,11 @@ import {
   IntegrationStatus,
   MonthlyComparisonPoint,
   NotificationAccessStatus,
+  PendingNotificationEvent,
   ReconciliationPreview,
   ReconciliationRecord,
+  ResolvePendingNotificationInput,
+  ResolvePendingNotificationResult,
   StatementImportInput,
   StatementImportPreview,
   SuggestedTransfer,
@@ -31,8 +34,15 @@ import {
 export interface FinanceBridgePlugin {
   getNotificationAccessStatus(): Promise<NotificationAccessStatus>;
   openNotificationSettings(): Promise<void>;
+  requestPostNotificationsPermission(): Promise<{ granted: boolean }>;
   getIntegrationStatus(): Promise<IntegrationStatus>;
   setEnabledBanks(options: { banks: BankCode[] }): Promise<IntegrationStatus>;
+  getPendingNotificationEvents(): Promise<{ events: PendingNotificationEvent[] }>;
+  resolvePendingNotificationEvent(
+    input: ResolvePendingNotificationInput,
+  ): Promise<ResolvePendingNotificationResult>;
+  dismissPendingNotificationEvent(options: { id: string }): Promise<{ ok: boolean }>;
+  consumePendingLaunchEvent(): Promise<{ eventId: string | null }>;
 
   getAccounts(options?: { includeArchived?: boolean }): Promise<{ accounts: Account[] }>;
   createAccount(account: CreateAccount): Promise<Account>;
@@ -73,6 +83,10 @@ export interface FinanceBridgePlugin {
   addListener(
     eventName: 'transactionsChanged',
     listener: () => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'openPendingEvent',
+    listener: (data: { eventId: string }) => void,
   ): Promise<PluginListenerHandle>;
 }
 
@@ -118,19 +132,136 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
   private transfers: SuggestedTransfer[] = [];
   private importHistory: ImportHistoryRecord[] = [];
   private reconciliations: ReconciliationRecord[] = [];
+  private pendingEvents: PendingNotificationEvent[] = [];
 
   async getNotificationAccessStatus(): Promise<NotificationAccessStatus> {
-    return { granted: false, connected: false };
+    return { granted: false, connected: false, postNotificationsGranted: false, isSimulated: true };
   }
 
   async openNotificationSettings(): Promise<void> {}
 
+  async requestPostNotificationsPermission(): Promise<{ granted: boolean }> {
+    return { granted: false };
+  }
+
+  async getPendingNotificationEvents(): Promise<{ events: PendingNotificationEvent[] }> {
+    return { events: this.pendingEvents.filter((e) => e.status === 'PENDING').map((e) => ({ ...e })) };
+  }
+
+  async resolvePendingNotificationEvent(
+    input: ResolvePendingNotificationInput,
+  ): Promise<ResolvePendingNotificationResult> {
+    const idx = this.pendingEvents.findIndex((e) => e.id === input.id && e.status === 'PENDING');
+    if (idx === -1) throw new Error('Pending event not found');
+    const current = this.pendingEvents[idx];
+    const finalAmount = input.amountMinor ?? current.detectedAmountMinor;
+    const finalDirection = input.direction ?? current.detectedDirection;
+    const finalType = input.type ?? current.detectedType ?? (finalDirection === 'CREDIT' ? 'INCOME' : finalDirection === 'DEBIT' ? 'EXPENSE' : null);
+    const finalAccountId = input.accountId ?? current.suggestedAccountId;
+    const missing: ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[] = [];
+    if (!finalAmount || finalAmount <= 0) missing.push('AMOUNT');
+    if (!finalDirection || !finalType) missing.push('DIRECTION');
+    if (!finalAccountId) missing.push('ACCOUNT');
+
+    if (missing.length > 0) {
+      const updated: PendingNotificationEvent = {
+        ...current,
+        detectedAmountMinor: finalAmount,
+        detectedDirection: finalDirection,
+        detectedType: finalType,
+        suggestedAccountId: finalAccountId,
+        missingFields: missing,
+      };
+      this.pendingEvents[idx] = updated;
+      return { status: 'STILL_MISSING_FIELDS', event: updated, missingFields: missing };
+    }
+
+    const tx = await this.createTransaction({
+      accountId: finalAccountId!,
+      direction: finalDirection!,
+      type: finalType!,
+      amountMinor: finalAmount!,
+      categoryId: input.categoryId ?? current.suggestedCategoryId ?? undefined,
+      description: input.description?.trim() || current.redactedSummary,
+      reference: current.reference ?? undefined,
+      transactionAt: current.postedAtUtcMillis,
+      status: 'CONFIRMED',
+      sourceType: 'NOTIFICATION_ASSISTED',
+      sourceIdentifier: current.sourceIdentifier,
+    });
+    const resolved: PendingNotificationEvent = {
+      ...current,
+      detectedAmountMinor: finalAmount,
+      detectedDirection: finalDirection,
+      detectedType: finalType,
+      suggestedAccountId: finalAccountId,
+      status: 'RESOLVED',
+      resolvedTransactionId: tx.id,
+      missingFields: [],
+    };
+    this.pendingEvents[idx] = resolved;
+    return { status: 'RESOLVED', transactionId: tx.id, event: resolved };
+  }
+
+  async dismissPendingNotificationEvent(options: { id: string }): Promise<{ ok: boolean }> {
+    const idx = this.pendingEvents.findIndex((e) => e.id === options.id);
+    if (idx !== -1) {
+      this.pendingEvents[idx] = { ...this.pendingEvents[idx], status: 'DISMISSED' };
+      this.notifyListeners('transactionsChanged', {});
+    }
+    return { ok: true };
+  }
+
+  async consumePendingLaunchEvent(): Promise<{ eventId: string | null }> {
+    return { eventId: null };
+  }
+
   async getIntegrationStatus(): Promise<IntegrationStatus> {
     return {
+      isSimulated: true,
       banks: [
-        { code: 'NEQUI', name: 'Nequi', enabled: this.enabledBanks.has('NEQUI'), packageVerified: false, validationStatus: 'PENDING_SAMPLES' },
-        { code: 'NU', name: 'Nu', enabled: this.enabledBanks.has('NU'), packageVerified: false, validationStatus: 'PENDING_SAMPLES' },
-        { code: 'CAJA_SOCIAL', name: 'Banco Caja Social', enabled: this.enabledBanks.has('CAJA_SOCIAL'), packageVerified: false, validationStatus: 'PENDING_SAMPLES' },
+        {
+          code: 'NEQUI',
+          name: 'Nequi',
+          enabled: this.enabledBanks.has('NEQUI'),
+          packageVerified: false,
+          packageInstalled: false,
+          rulesValidated: false,
+          validationStatus: 'PENDING_SAMPLES',
+          processedCount: 0,
+          pendingCount: 0,
+          lastOutcome: null,
+          lastReason: null,
+          lastEventAtUtcMillis: null,
+        },
+        {
+          code: 'NU',
+          name: 'Nu',
+          enabled: this.enabledBanks.has('NU'),
+          packageVerified: false,
+          packageInstalled: false,
+          rulesValidated: false,
+          validationStatus: 'PENDING_SAMPLES',
+          processedCount: 0,
+          pendingCount: 0,
+          lastOutcome: null,
+          lastReason: null,
+          lastEventAtUtcMillis: null,
+        },
+        {
+          code: 'CAJA_SOCIAL',
+          name: 'Banco Caja Social',
+          enabled: this.enabledBanks.has('CAJA_SOCIAL'),
+          packageVerified: false,
+          packageInstalled: false,
+          rulesValidated: false,
+          validationStatus: 'PENDING_SAMPLES',
+          processedCount: 0,
+          pendingCount: 0,
+          lastOutcome: null,
+          lastReason: null,
+          lastEventAtUtcMillis: null,
+        },
       ],
     };
   }

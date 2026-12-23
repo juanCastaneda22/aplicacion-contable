@@ -28,6 +28,12 @@ sealed class ParserResult {
         val reason: String,
         val transactionAtUtcMillis: Long,
         val sourceIdentifier: String,
+        val detectedDirection: TransactionDirection? = null,
+        val detectedType: TransactionType? = null,
+        val detectedAmountMinor: Long? = null,
+        val productHint: String? = null,
+        val redactedSummary: String = "",
+        val reference: String? = null,
     ) : ParserResult()
 
     data class Ignored(val reason: String) : ParserResult()

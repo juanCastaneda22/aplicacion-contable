@@ -10,6 +10,7 @@ data class NotificationIntakeResult(
     val outcome: ProcessingOutcome,
     val bankCode: BankCode? = null,
     val altersBalance: Boolean = false,
+    val reason: String? = null,
 )
 
 /**

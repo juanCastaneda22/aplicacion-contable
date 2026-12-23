@@ -4,6 +4,7 @@ import android.util.Base64
 import com.personalfinance.database.FinanceDatabase
 import com.personalfinance.database.entities.ClassificationRuleEntity
 import com.personalfinance.database.entities.ImportEntity
+import com.personalfinance.database.entities.PendingNotificationEventEntity
 import com.personalfinance.database.entities.ReconciliationEntity
 import com.personalfinance.database.entities.TransactionEntity
 import com.personalfinance.database.entities.TransactionSourceEntity
@@ -13,6 +14,7 @@ import com.personalfinance.domain.classification.ClassificationRuleRecord
 import com.personalfinance.domain.classification.RuleMatchType
 import com.personalfinance.domain.deduplication.ExistingSourceRef
 import com.personalfinance.domain.deduplication.ExistingTxSnapshot
+import com.personalfinance.domain.deduplication.Sha256Hasher
 import com.personalfinance.domain.models.MovementPipeline
 import com.personalfinance.domain.models.PipelineDecision
 import com.personalfinance.domain.reconciliation.ReconciliationPreview
@@ -26,8 +28,52 @@ import com.personalfinance.importers.StatementFormat
 import com.personalfinance.importers.StatementImportPreview
 import com.personalfinance.importers.StatementImportService
 import com.personalfinance.integrations.NormalizedMovement
+import com.personalfinance.integrations.ParserResult
+import com.personalfinance.notifications.BankCode
 import com.personalfinance.notifications.ProcessingOutcome
 import java.util.UUID
+
+data class PendingNotificationEventView(
+    val id: String,
+    val bankCode: String,
+    val bankName: String,
+    val packageName: String,
+    val sourceIdentifier: String,
+    val detectedDirection: String?,
+    val detectedType: String?,
+    val detectedAmountMinor: Long?,
+    val suggestedAccountId: String?,
+    val suggestedCategoryId: String?,
+    val productHint: String?,
+    val redactedSummary: String,
+    val reference: String?,
+    val reason: String,
+    val status: String,
+    val resolvedTransactionId: String?,
+    val notificationId: Int,
+    val postedAtUtcMillis: Long,
+    val missingFields: List<String>,
+)
+
+sealed class PendingEventRecordResult {
+    data class Inserted(val event: PendingNotificationEventView) : PendingEventRecordResult()
+    data class AlreadyExists(val event: PendingNotificationEventView) : PendingEventRecordResult()
+}
+
+sealed class PendingResolutionResult {
+    data class Resolved(
+        val transactionId: String,
+        val event: PendingNotificationEventView,
+    ) : PendingResolutionResult()
+
+    data class StillMissingFields(
+        val event: PendingNotificationEventView,
+        val missingFields: List<String>,
+    ) : PendingResolutionResult()
+
+    data class InvalidInput(val message: String) : PendingResolutionResult()
+    data class NotFoundOrClosed(val eventId: String) : PendingResolutionResult()
+}
 
 data class SuggestedTransferView(
     val id: String,
@@ -99,11 +145,14 @@ class AutomationRepository(
         return ClassificationRuleRecord(entity.id, entity.pattern, matchType, entity.categoryId, entity.priority, true)
     }
 
-    fun ingestNotificationMovement(movement: NormalizedMovement): ProcessingOutcome {
+    fun ingestNotificationMovement(
+        movement: NormalizedMovement,
+        onPendingEventInserted: (PendingNotificationEventView) -> Unit = {},
+    ): ProcessingOutcome {
         val rules = getClassificationRules()
-        val accounts = financeRepository.getAccounts(includeArchived = false)
+        val bankAccounts = financeRepository.getAccounts(includeArchived = false)
             .filter { it.bankCode.equals(movement.bank.name, ignoreCase = true) }
-        val targetAccountId = if (accounts.size == 1) accounts.first().id else null
+        val targetAccountId = resolveTargetAccountId(bankAccounts, movement.productHint)
 
         val existingSources = database.transactionSourceDao().getAll().map {
             ExistingSourceRef(it.transactionId, it.sourceType, it.sourceIdentifier, it.payloadHash)
@@ -169,6 +218,29 @@ class AutomationRepository(
                             ),
                         )
                     }
+                } else {
+                    val reason = if (bankAccounts.isEmpty()) "ACCOUNT_NOT_MAPPED" else "MULTIPLE_ACCOUNTS"
+                    val recorded = recordPendingNotificationEvent(
+                        bankCode = movement.bank,
+                        packageName = movement.sourceType,
+                        sourceIdentifier = movement.sourceIdentifier,
+                        postedAtUtcMillis = movement.transactionAtUtcMillis,
+                        pending = ParserResult.PendingReview(
+                            bank = movement.bank,
+                            reason = reason,
+                            transactionAtUtcMillis = movement.transactionAtUtcMillis,
+                            sourceIdentifier = movement.sourceIdentifier,
+                            detectedDirection = movement.direction,
+                            detectedType = movement.type,
+                            detectedAmountMinor = movement.amountMinor,
+                            productHint = movement.productHint,
+                            redactedSummary = movement.description,
+                            reference = movement.reference,
+                        ),
+                    )
+                    if (recorded is PendingEventRecordResult.Inserted) {
+                        onPendingEventInserted(recorded.event)
+                    }
                 }
                 ProcessingOutcome.PENDING_REVIEW
             }
@@ -207,6 +279,213 @@ class AutomationRepository(
                 ProcessingOutcome.PROCESSED
             }
         }
+    }
+
+    fun recordPendingNotificationEvent(
+        bankCode: BankCode,
+        packageName: String,
+        sourceIdentifier: String,
+        postedAtUtcMillis: Long,
+        pending: ParserResult.PendingReview,
+    ): PendingEventRecordResult {
+        val contentHash = Sha256Hasher.sha256Hex(
+            "${bankCode.name}|$sourceIdentifier|$postedAtUtcMillis|${pending.redactedSummary}|" +
+                "${pending.detectedDirection?.name.orEmpty()}|${pending.detectedAmountMinor?.toString().orEmpty()}",
+        )
+        val existing = database.pendingNotificationEventDao().getBySourceAndHash(sourceIdentifier, contentHash)
+        if (existing != null) {
+            return PendingEventRecordResult.AlreadyExists(existing.toView())
+        }
+
+        val bankAccounts = financeRepository.getAccounts(includeArchived = false)
+            .filter { it.bankCode.equals(bankCode.name, ignoreCase = true) }
+        val suggestedAccountId = resolveTargetAccountId(bankAccounts, pending.productHint)
+        val suggestedCategoryId = ClassificationEngine().classify(pending.redactedSummary, getClassificationRules())
+
+        val id = UUID.randomUUID().toString()
+        val now = clockUtcMillis()
+        val notifId = ((id.hashCode() and 0x7FFFFFFF) % 900_000) + 10_000
+        val entity = PendingNotificationEventEntity(
+            id = id,
+            bankCode = bankCode.name,
+            packageName = packageName,
+            sourceIdentifier = sourceIdentifier,
+            contentHash = contentHash,
+            detectedDirection = pending.detectedDirection?.name,
+            detectedType = pending.detectedType?.name,
+            detectedAmountMinor = pending.detectedAmountMinor,
+            suggestedAccountId = suggestedAccountId,
+            suggestedCategoryId = suggestedCategoryId,
+            productHint = pending.productHint,
+            redactedSummary = pending.redactedSummary.ifBlank { "Movimiento ${bankCode.displayName}" },
+            reference = pending.reference,
+            reason = pending.reason,
+            status = "PENDING",
+            resolvedTransactionId = null,
+            notificationId = notifId,
+            postedAtUtcMillis = postedAtUtcMillis,
+            createdAt = now,
+            updatedAt = now,
+        )
+
+        val rowId = database.pendingNotificationEventDao().insert(entity)
+        if (rowId == -1L) {
+            val race = database.pendingNotificationEventDao().getBySourceAndHash(sourceIdentifier, contentHash)
+                ?: entity
+            return PendingEventRecordResult.AlreadyExists(race.toView())
+        }
+        return PendingEventRecordResult.Inserted(entity.toView())
+    }
+
+    fun getPendingNotificationEvents(): List<PendingNotificationEventView> =
+        database.pendingNotificationEventDao().getPending().map { it.toView() }
+
+    fun resolvePendingNotificationEvent(
+        eventId: String,
+        amountMinor: Long? = null,
+        accountId: String? = null,
+        direction: TransactionDirection? = null,
+        type: TransactionType? = null,
+        categoryId: String? = null,
+        description: String? = null,
+    ): PendingResolutionResult {
+        val current = database.pendingNotificationEventDao().getById(eventId)
+            ?: return PendingResolutionResult.NotFoundOrClosed(eventId)
+        if (current.status != "PENDING") {
+            return PendingResolutionResult.NotFoundOrClosed(eventId)
+        }
+
+        if (amountMinor != null && amountMinor <= 0L) {
+            return PendingResolutionResult.InvalidInput("El monto debe ser mayor a cero")
+        }
+
+        val finalAmount = amountMinor ?: current.detectedAmountMinor
+        val finalDirection = direction ?: current.detectedDirection?.let { TransactionDirection.valueOf(it) }
+        val finalType = type
+            ?: current.detectedType?.let { TransactionType.valueOf(it) }
+            ?: when (finalDirection) {
+                TransactionDirection.CREDIT -> TransactionType.INCOME
+                TransactionDirection.DEBIT -> TransactionType.EXPENSE
+                null -> null
+            }
+
+        val bankAccounts = financeRepository.getAccounts(includeArchived = false)
+            .filter { it.bankCode.equals(current.bankCode, ignoreCase = true) }
+        val resolvedAccountId = accountId?.takeIf { it.isNotBlank() }
+            ?: current.suggestedAccountId?.takeIf { id -> bankAccounts.any { it.id == id } }
+            ?: resolveTargetAccountId(bankAccounts, current.productHint)
+
+        val validAccount = resolvedAccountId?.let { database.accountDao().getById(it) }
+        val finalAccountId = validAccount?.id
+
+        val finalDescription = description?.trim()?.takeIf { it.isNotEmpty() } ?: current.redactedSummary
+        val finalCategoryId = categoryId?.takeIf { it.isNotBlank() }
+            ?: current.suggestedCategoryId
+            ?: ClassificationEngine().classify(finalDescription, getClassificationRules())
+
+        val missing = buildList {
+            if (finalAmount == null || finalAmount <= 0L) add("AMOUNT")
+            if (finalDirection == null || finalType == null) add("DIRECTION")
+            if (finalAccountId == null) add("ACCOUNT")
+        }
+
+        val now = clockUtcMillis()
+        if (missing.isNotEmpty()) {
+            val updated = current.copy(
+                detectedAmountMinor = finalAmount,
+                detectedDirection = finalDirection?.name,
+                detectedType = finalType?.name,
+                suggestedAccountId = finalAccountId,
+                suggestedCategoryId = finalCategoryId,
+                redactedSummary = finalDescription,
+                updatedAt = now,
+            )
+            database.pendingNotificationEventDao().update(updated)
+            return PendingResolutionResult.StillMissingFields(updated.toView(), missing)
+        }
+
+        val txId = UUID.randomUUID().toString()
+        val resolvedEntity = current.copy(
+            detectedAmountMinor = finalAmount,
+            detectedDirection = finalDirection!!.name,
+            detectedType = finalType!!.name,
+            suggestedAccountId = finalAccountId,
+            suggestedCategoryId = finalCategoryId,
+            redactedSummary = finalDescription,
+            status = "RESOLVED",
+            resolvedTransactionId = txId,
+            updatedAt = now,
+        )
+
+        database.runInTransaction {
+            database.transactionDao().insert(
+                TransactionEntity(
+                    id = txId,
+                    accountId = finalAccountId!!,
+                    categoryId = finalCategoryId,
+                    direction = finalDirection.name,
+                    type = finalType.name,
+                    amountMinor = finalAmount!!,
+                    currency = "COP",
+                    description = finalDescription,
+                    reference = current.reference,
+                    transactionAt = current.postedAtUtcMillis,
+                    status = TransactionStatus.CONFIRMED.name,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            database.transactionSourceDao().insert(
+                TransactionSourceEntity(
+                    id = UUID.randomUUID().toString(),
+                    transactionId = txId,
+                    sourceType = "NOTIFICATION_ASSISTED",
+                    sourceIdentifier = current.sourceIdentifier,
+                    payloadHash = current.contentHash,
+                    createdAt = now,
+                ),
+            )
+            database.pendingNotificationEventDao().update(resolvedEntity)
+        }
+
+        return PendingResolutionResult.Resolved(txId, resolvedEntity.toView())
+    }
+
+    fun dismissPendingNotificationEvent(eventId: String): PendingNotificationEventView? {
+        val current = database.pendingNotificationEventDao().getById(eventId) ?: return null
+        val dismissed = current.copy(status = "DISMISSED", updatedAt = clockUtcMillis())
+        database.pendingNotificationEventDao().update(dismissed)
+        return dismissed.toView()
+    }
+
+    private fun PendingNotificationEventEntity.toView(): PendingNotificationEventView {
+        val bank = BankCode.fromCode(bankCode)
+        val missing = buildList {
+            if (detectedAmountMinor == null || detectedAmountMinor <= 0L) add("AMOUNT")
+            if (detectedDirection == null || detectedType == null) add("DIRECTION")
+            if (suggestedAccountId == null) add("ACCOUNT")
+        }
+        return PendingNotificationEventView(
+            id = id,
+            bankCode = bankCode,
+            bankName = bank?.displayName ?: bankCode,
+            packageName = packageName,
+            sourceIdentifier = sourceIdentifier,
+            detectedDirection = detectedDirection,
+            detectedType = detectedType,
+            detectedAmountMinor = detectedAmountMinor,
+            suggestedAccountId = suggestedAccountId,
+            suggestedCategoryId = suggestedCategoryId,
+            productHint = productHint,
+            redactedSummary = redactedSummary,
+            reference = reference,
+            reason = reason,
+            status = status,
+            resolvedTransactionId = resolvedTransactionId,
+            notificationId = notificationId,
+            postedAtUtcMillis = postedAtUtcMillis,
+            missingFields = missing,
+        )
     }
 
     fun getSuggestedTransfers(): List<SuggestedTransferView> {
@@ -567,6 +846,39 @@ class AutomationRepository(
                     updatedAt = now,
                 ),
             )
+        }
+    }
+
+    companion object {
+        /**
+         * Resolves a unique active account for a bank using an optional [productHint]
+         * (e.g. CREDIT_CARD, SAVINGS, DEPOSIT). Never picks an arbitrary account when
+         * ambiguous or when the hint contradicts the only available account type.
+         */
+        fun resolveTargetAccountId(
+            bankAccounts: List<AccountRecord>,
+            productHint: String?,
+        ): String? {
+            if (bankAccounts.isEmpty()) return null
+            val expectedType = parseProductHint(productHint)
+            if (expectedType != null) {
+                val matching = bankAccounts.filter { it.type == expectedType }
+                return if (matching.size == 1) matching.first().id else null
+            }
+            return if (bankAccounts.size == 1) bankAccounts.first().id else null
+        }
+
+        private fun parseProductHint(hint: String?): AccountType? {
+            val normalized = hint?.trim()?.uppercase() ?: return null
+            return when {
+                normalized.contains("CREDIT_CARD") || normalized.contains("TARJETA") || normalized == "TC" ->
+                    AccountType.CREDIT_CARD
+                normalized.contains("SAVINGS") || normalized.contains("AHORRO") ->
+                    AccountType.SAVINGS
+                normalized.contains("DEPOSIT") || normalized.contains("DEPOSITO") ->
+                    AccountType.DEPOSIT
+                else -> null
+            }
         }
     }
 }

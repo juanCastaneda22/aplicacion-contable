@@ -1,6 +1,8 @@
 package com.personalfinance.bridge
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -8,12 +10,20 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
 import com.personalfinance.database.FinanceDatabase
 import com.personalfinance.domain.classification.RuleMatchType
 import com.personalfinance.importers.StatementFormat
+import com.personalfinance.integrations.BankParserRegistry
+import com.personalfinance.integrations.cajasocial.CajaSocialParser
+import com.personalfinance.integrations.nequi.NequiParser
+import com.personalfinance.integrations.nu.NuParser
+import com.personalfinance.notifications.AssistedNotificationManager
 import com.personalfinance.notifications.AuthorizedBankRegistry
 import com.personalfinance.notifications.BankCode
 import com.personalfinance.notifications.BankNotificationListenerService
+import com.personalfinance.notifications.NotificationDiagnosticsStore
 import com.personalfinance.repositories.AccountRecord
 import com.personalfinance.repositories.AccountType
 import com.personalfinance.repositories.AutomationRepository
@@ -24,6 +34,8 @@ import com.personalfinance.repositories.CreateCategoryInput
 import com.personalfinance.repositories.CreateTransactionInput
 import com.personalfinance.repositories.DashboardQuery
 import com.personalfinance.repositories.FinanceRepository
+import com.personalfinance.repositories.PendingNotificationEventView
+import com.personalfinance.repositories.PendingResolutionResult
 import com.personalfinance.repositories.RoomFinanceRepository
 import com.personalfinance.repositories.TransactionDirection
 import com.personalfinance.repositories.TransactionQuery
@@ -41,10 +53,20 @@ import java.util.concurrent.Executors
  * Native Capacitor bridge backed by encrypted Room/SQLite (SQLCipher + Android Keystore).
  * All DB operations execute off the main thread. Never logs sensitive financial payloads.
  */
-@CapacitorPlugin(name = "FinanceBridge")
+@CapacitorPlugin(
+    name = "FinanceBridge",
+    permissions = [
+        Permission(
+            alias = "postNotifications",
+            strings = [Manifest.permission.POST_NOTIFICATIONS],
+        ),
+    ],
+)
 class FinanceBridgePlugin : Plugin() {
 
     private lateinit var registry: AuthorizedBankRegistry
+    private lateinit var parserRegistry: BankParserRegistry
+    private lateinit var diagnostics: NotificationDiagnosticsStore
     private lateinit var repository: FinanceRepository
     private lateinit var automation: AutomationRepository
     private val dbExecutor = Executors.newSingleThreadExecutor()
@@ -52,6 +74,10 @@ class FinanceBridgePlugin : Plugin() {
     override fun load() {
         super.load()
         registry = AuthorizedBankRegistry.createDefault(context)
+        parserRegistry = BankParserRegistry(
+            listOf(NequiParser(), NuParser(), CajaSocialParser()),
+        )
+        diagnostics = NotificationDiagnosticsStore(context)
         val db = FinanceDatabase.getInstance(context)
         val roomRepo = RoomFinanceRepository(db)
         repository = roomRepo
@@ -68,8 +94,106 @@ class FinanceBridgePlugin : Plugin() {
     @PluginMethod
     fun getNotificationAccessStatus(call: PluginCall) {
         val granted = BankNotificationListenerService.isNotificationAccessGranted(context)
+        if (granted && !BankNotificationListenerService.isConnected()) {
+            BankNotificationListenerService.requestRebindIfNeeded(context)
+        }
         val connected = granted && BankNotificationListenerService.isConnected()
-        call.resolve(JSObject().put("granted", granted).put("connected", connected))
+        val postGranted = AssistedNotificationManager.hasPostNotificationsPermission(context)
+        call.resolve(
+            JSObject()
+                .put("granted", granted)
+                .put("connected", connected)
+                .put("postNotificationsGranted", postGranted)
+                .put("isSimulated", false),
+        )
+    }
+
+    @PluginMethod
+    fun requestPostNotificationsPermission(call: PluginCall) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            AssistedNotificationManager.hasPostNotificationsPermission(context)
+        ) {
+            call.resolve(JSObject().put("granted", true))
+            return
+        }
+        requestPermissionForAlias("postNotifications", call, "onPostNotificationsPermissionResult")
+    }
+
+    @PermissionCallback
+    private fun onPostNotificationsPermissionResult(call: PluginCall) {
+        val granted = AssistedNotificationManager.hasPostNotificationsPermission(context)
+        call.resolve(JSObject().put("granted", granted))
+    }
+
+    @PluginMethod
+    fun getPendingNotificationEvents(call: PluginCall) {
+        runDb(call) {
+            val arr = JSArray()
+            automation.getPendingNotificationEvents().forEach { arr.put(it.toJsObject()) }
+            JSObject().put("events", arr)
+        }
+    }
+
+    @PluginMethod
+    fun resolvePendingNotificationEvent(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val eventId = call.requireString("id")
+            val amountMinor = call.optionalLong("amountMinor")
+            val accountId = call.getString("accountId")
+            val direction = call.getString("direction")?.let { TransactionDirection.valueOf(it.uppercase()) }
+            val type = call.getString("type")?.let { TransactionType.valueOf(it.uppercase()) }
+            val categoryId = call.getString("categoryId")
+            val description = call.getString("description")
+
+            when (
+                val res = automation.resolvePendingNotificationEvent(
+                    eventId = eventId,
+                    amountMinor = amountMinor,
+                    accountId = accountId,
+                    direction = direction,
+                    type = type,
+                    categoryId = categoryId,
+                    description = description,
+                )
+            ) {
+                is PendingResolutionResult.Resolved -> {
+                    AssistedNotificationManager.cancelNotification(context, res.event.notificationId)
+                    JSObject()
+                        .put("status", "RESOLVED")
+                        .put("transactionId", res.transactionId)
+                        .put("event", res.event.toJsObject())
+                }
+                is PendingResolutionResult.StillMissingFields -> {
+                    AssistedNotificationManager.showPendingEventNotification(context, res.event)
+                    val missingArr = JSArray()
+                    res.missingFields.forEach { missingArr.put(it) }
+                    JSObject()
+                        .put("status", "STILL_MISSING_FIELDS")
+                        .put("event", res.event.toJsObject())
+                        .put("missingFields", missingArr)
+                }
+                is PendingResolutionResult.InvalidInput -> throw IllegalArgumentException(res.message)
+                is PendingResolutionResult.NotFoundOrClosed ->
+                    throw NoSuchElementException("Pending event not found or already closed: ${res.eventId}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun dismissPendingNotificationEvent(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val id = call.requireString("id")
+            val dismissed = automation.dismissPendingNotificationEvent(id)
+                ?: throw NoSuchElementException("Pending event not found: $id")
+            AssistedNotificationManager.cancelNotification(context, dismissed.notificationId)
+            JSObject().put("ok", true)
+        }
+    }
+
+    @PluginMethod
+    fun consumePendingLaunchEvent(call: PluginCall) {
+        val eventId = consumeQueuedPendingEventId()
+        call.resolve(JSObject().put("eventId", eventId))
     }
 
     @PluginMethod
@@ -529,6 +653,10 @@ class FinanceBridgePlugin : Plugin() {
         notifyListeners(EVENT_TRANSACTIONS_CHANGED, JSObject())
     }
 
+    internal fun emitOpenPendingEvent(eventId: String) {
+        notifyListeners(EVENT_OPEN_PENDING_EVENT, JSObject().put("eventId", eventId))
+    }
+
     private fun runDb(
         call: PluginCall,
         notifyChanged: Boolean = false,
@@ -550,17 +678,30 @@ class FinanceBridgePlugin : Plugin() {
         val enabled = AuthorizedBankRegistry.loadEnabledBanks(context)
         val banks = JSArray()
         BankCode.entries.forEach { bank ->
-            val verified = registry.isBankVerified(bank)
+            val packageVerified = registry.isBankVerified(bank)
+            val packageInstalled = registry.isBankAppInstalled(bank)
+            val rulesValidated = parserRegistry.hasValidatedRules(bank)
+            val fullyVerified = packageVerified && rulesValidated
+            val diag = diagnostics.readForBank(bank)
             banks.put(
                 JSObject()
                     .put("code", bank.name)
                     .put("name", bank.displayName)
                     .put("enabled", enabled.contains(bank))
-                    .put("packageVerified", verified)
-                    .put("validationStatus", if (verified) "VERIFIED" else "PENDING_SAMPLES"),
+                    .put("packageVerified", packageVerified)
+                    .put("packageInstalled", packageInstalled)
+                    .put("rulesValidated", rulesValidated)
+                    .put("validationStatus", if (fullyVerified) "VERIFIED" else "PENDING_SAMPLES")
+                    .put("processedCount", diag.processedCount)
+                    .put("pendingCount", diag.pendingCount)
+                    .put("lastOutcome", diag.lastOutcome)
+                    .put("lastReason", diag.lastReason)
+                    .put("lastEventAtUtcMillis", diag.lastEventAtUtcMillis),
             )
         }
-        return JSObject().put("banks", banks)
+        return JSObject()
+            .put("banks", banks)
+            .put("isSimulated", false)
     }
 
     private fun PluginCall.requireString(key: String): String =
@@ -579,6 +720,31 @@ class FinanceBridgePlugin : Plugin() {
 
     private fun PluginCall.requireLong(key: String): Long =
         optionalLong(key) ?: throw IllegalArgumentException("$key is required")
+
+    private fun PendingNotificationEventView.toJsObject(): JSObject {
+        val missingArr = JSArray()
+        missingFields.forEach { missingArr.put(it) }
+        return JSObject()
+            .put("id", id)
+            .put("bankCode", bankCode)
+            .put("bankName", bankName)
+            .put("packageName", packageName)
+            .put("sourceIdentifier", sourceIdentifier)
+            .put("detectedDirection", detectedDirection)
+            .put("detectedType", detectedType)
+            .put("detectedAmountMinor", detectedAmountMinor)
+            .put("suggestedAccountId", suggestedAccountId)
+            .put("suggestedCategoryId", suggestedCategoryId)
+            .put("productHint", productHint)
+            .put("redactedSummary", redactedSummary)
+            .put("reference", reference)
+            .put("reason", reason)
+            .put("status", status)
+            .put("resolvedTransactionId", resolvedTransactionId)
+            .put("notificationId", notificationId)
+            .put("postedAtUtcMillis", postedAtUtcMillis)
+            .put("missingFields", missingArr)
+    }
 
     private fun AccountRecord.toJsObject(): JSObject =
         JSObject()
@@ -634,10 +800,25 @@ class FinanceBridgePlugin : Plugin() {
 
     companion object {
         const val EVENT_TRANSACTIONS_CHANGED = "transactionsChanged"
+        const val EVENT_OPEN_PENDING_EVENT = "openPendingEvent"
         private val activeInstances = CopyOnWriteArrayList<WeakReference<FinanceBridgePlugin>>()
+
+        @Volatile
+        private var queuedPendingEventId: String? = null
 
         fun notifyTransactionsChanged() {
             activeInstances.forEach { ref -> ref.get()?.emitTransactionsChanged() }
+        }
+
+        fun dispatchOpenPendingEvent(eventId: String) {
+            queuedPendingEventId = eventId
+            activeInstances.forEach { ref -> ref.get()?.emitOpenPendingEvent(eventId) }
+        }
+
+        fun consumeQueuedPendingEventId(): String? {
+            val id = queuedPendingEventId
+            queuedPendingEventId = null
+            return id
         }
     }
 }

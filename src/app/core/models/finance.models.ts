@@ -15,6 +15,47 @@ export type CategoryType = 'INCOME' | 'EXPENSE';
 export interface NotificationAccessStatus {
   granted: boolean;
   connected: boolean;
+  postNotificationsGranted?: boolean;
+  isSimulated?: boolean;
+}
+
+export interface PendingNotificationEvent {
+  id: string;
+  bankCode: BankCode;
+  bankName: string;
+  packageName: string;
+  sourceIdentifier: string;
+  detectedDirection: TransactionDirection | null;
+  detectedType: TransactionType | null;
+  detectedAmountMinor: number | null;
+  suggestedAccountId: string | null;
+  suggestedCategoryId: string | null;
+  productHint: string | null;
+  redactedSummary: string;
+  reference: string | null;
+  reason: string;
+  status: 'PENDING' | 'RESOLVED' | 'DISMISSED';
+  resolvedTransactionId: string | null;
+  notificationId: number;
+  postedAtUtcMillis: number;
+  missingFields: ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[];
+}
+
+export interface ResolvePendingNotificationInput {
+  id: string;
+  amountMinor?: number;
+  accountId?: string;
+  direction?: TransactionDirection;
+  type?: TransactionType;
+  categoryId?: string;
+  description?: string;
+}
+
+export interface ResolvePendingNotificationResult {
+  status: 'RESOLVED' | 'STILL_MISSING_FIELDS';
+  transactionId?: string;
+  event: PendingNotificationEvent;
+  missingFields?: ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[];
 }
 
 export interface BankIntegrationStatus {
@@ -22,11 +63,19 @@ export interface BankIntegrationStatus {
   name: string;
   enabled: boolean;
   packageVerified: boolean;
+  packageInstalled?: boolean;
+  rulesValidated?: boolean;
   validationStatus: BankValidationStatus;
+  processedCount?: number;
+  pendingCount?: number;
+  lastOutcome?: string | null;
+  lastReason?: string | null;
+  lastEventAtUtcMillis?: number | null;
 }
 
 export interface IntegrationStatus {
   banks: BankIntegrationStatus[];
+  isSimulated?: boolean;
 }
 
 export interface Account {

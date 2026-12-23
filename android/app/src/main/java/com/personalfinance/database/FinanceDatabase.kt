@@ -10,6 +10,7 @@ import com.personalfinance.database.dao.BankDao
 import com.personalfinance.database.dao.CategoryDao
 import com.personalfinance.database.dao.ClassificationRuleDao
 import com.personalfinance.database.dao.ImportDao
+import com.personalfinance.database.dao.PendingNotificationEventDao
 import com.personalfinance.database.dao.ReconciliationDao
 import com.personalfinance.database.dao.SettingDao
 import com.personalfinance.database.dao.TransactionDao
@@ -20,6 +21,7 @@ import com.personalfinance.database.entities.BankEntity
 import com.personalfinance.database.entities.CategoryEntity
 import com.personalfinance.database.entities.ClassificationRuleEntity
 import com.personalfinance.database.entities.ImportEntity
+import com.personalfinance.database.entities.PendingNotificationEventEntity
 import com.personalfinance.database.entities.ReconciliationEntity
 import com.personalfinance.database.entities.SettingEntity
 import com.personalfinance.database.entities.TransactionEntity
@@ -41,8 +43,9 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         ImportEntity::class,
         ReconciliationEntity::class,
         SettingEntity::class,
+        PendingNotificationEventEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -56,6 +59,7 @@ abstract class FinanceDatabase : RoomDatabase() {
     abstract fun importDao(): ImportDao
     abstract fun reconciliationDao(): ReconciliationDao
     abstract fun settingDao(): SettingDao
+    abstract fun pendingNotificationEventDao(): PendingNotificationEventDao
 
     companion object {
         const val DATABASE_NAME = "personal_finance_encrypted.db"

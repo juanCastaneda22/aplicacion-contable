@@ -121,4 +121,40 @@ class NotificationFilterTest {
         assertTrue(decision is FilterDecision.Accepted)
         assertEquals(BankCode.NEQUI, (decision as FilterDecision.Accepted).bankCode)
     }
+
+    @Test
+    fun `discards grouped summary notifications`() {
+        val notif = RawBankNotification(
+            packageName = fakeBankPackage,
+            title = "2 notificaciones",
+            text = "Resumen agrupado",
+            postedAtUtcMillis = 1_766_431_800_000L,
+            isGroupSummary = true,
+        )
+        assertEquals(FilterDecision.IgnoredGroupSummary, filter.evaluate(notif))
+    }
+
+    @Test
+    fun `accepts notification using textLines when base text is blank`() {
+        val notif = RawBankNotification(
+            packageName = fakeBankPackage,
+            title = "Movimiento",
+            text = "",
+            textLines = listOf("Movimiento sintético por $50.000"),
+            postedAtUtcMillis = 1_766_431_800_000L,
+        )
+        val decision = filter.evaluate(notif)
+        assertTrue(decision is FilterDecision.Accepted)
+    }
+
+    @Test
+    fun `default official packages map Nequi, Nu, and Caja Social accurately`() {
+        val officialRegistry = AuthorizedBankRegistry(
+            initialVerifiedPackages = AuthorizedBankRegistry.DEFAULT_OFFICIAL_PACKAGES,
+        )
+        assertEquals(BankCode.NEQUI, officialRegistry.resolveBank("com.nequi.MobileApp"))
+        assertEquals(BankCode.NU, officialRegistry.resolveBank("com.nu.production"))
+        assertEquals(BankCode.CAJA_SOCIAL, officialRegistry.resolveBank("com.bcs.retail"))
+        assertEquals(null, officialRegistry.resolveBank("co.com.bancocajasocial"))
+    }
 }

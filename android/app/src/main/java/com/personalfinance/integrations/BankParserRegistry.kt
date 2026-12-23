@@ -12,6 +12,9 @@ class BankParserRegistry(
     fun findParserByBank(bankCode: BankCode): BankNotificationParser? =
         parsers.firstOrNull { it.bankCode == bankCode }
 
+    fun hasValidatedRules(bankCode: BankCode): Boolean =
+        findParserByBank(bankCode)?.hasValidatedRules == true
+
     fun parse(notification: RawBankNotification): ParserResult {
         val parser = findParser(notification)
             ?: return ParserResult.Ignored("UNSUPPORTED_BANK")

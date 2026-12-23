@@ -45,9 +45,21 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name="com.personalfinance.notifications.AssistedMovementReplyReceiver"
+            android:exported="false" />
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Package visibility for verified Colombian banking apps (Android 11+) -->
+    <queries>
+        <package android:name="com.nequi.MobileApp" />
+        <package android:name="com.nu.production" />
+        <package android:name="com.bcs.retail" />
+    </queries>
 </manifest>

@@ -3,20 +3,26 @@ package com.personalfinance.notifications
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.personalfinance.bridge.FinanceBridgePlugin
 import com.personalfinance.database.FinanceDatabase
+import com.personalfinance.domain.deduplication.Sha256Hasher
 import com.personalfinance.integrations.BankParserRegistry
 import com.personalfinance.integrations.ParserResult
 import com.personalfinance.integrations.cajasocial.CajaSocialParser
 import com.personalfinance.integrations.nequi.NequiParser
 import com.personalfinance.integrations.nu.NuParser
 import com.personalfinance.repositories.AutomationRepository
+import com.personalfinance.repositories.PendingEventRecordResult
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Captures candidate financial notifications from authorized banks in the background,
@@ -24,16 +30,26 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Security invariants:
  * - Filters strictly by verified packageName and content rules BEFORE any persistence.
- * - Never writes notification titles, bodies, amounts, or references to logs.
+ * - Never writes notification titles, bodies, amounts, or references to logs or diagnostics.
  */
 class BankNotificationListenerService : NotificationListenerService() {
 
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var processor: NotificationProcessor
+    private lateinit var diagnostics: NotificationDiagnosticsStore
+    private lateinit var registry: AuthorizedBankRegistry
+
+    // Bounded in-memory cache of recently seen (notificationKey -> contentHash) to ignore repeated updates.
+    private val recentFingerprints = Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 200
+        },
+    )
 
     override fun onCreate() {
         super.onCreate()
-        val registry = AuthorizedBankRegistry.createDefault(applicationContext)
+        registry = AuthorizedBankRegistry.createDefault(applicationContext)
+        diagnostics = NotificationDiagnosticsStore(applicationContext)
         val filter = NotificationFilter(registry)
         val parserRegistry = BankParserRegistry(
             listOf(NequiParser(), NuParser(), CajaSocialParser()),
@@ -45,32 +61,87 @@ class BankNotificationListenerService : NotificationListenerService() {
             intakeHandler = NotificationIntakeHandler { bankCode, raw ->
                 when (val parsed = parserRegistry.parseForBank(bankCode, raw)) {
                     is ParserResult.Parsed -> {
-                        val outcome = automationRepo.ingestNotificationMovement(parsed.movement)
+                        val outcome = automationRepo.ingestNotificationMovement(
+                            movement = parsed.movement,
+                            onPendingEventInserted = { pendingEvent ->
+                                AssistedNotificationManager.showPendingEventNotification(
+                                    applicationContext,
+                                    pendingEvent,
+                                )
+                            },
+                        )
+                        val reason = when (outcome) {
+                            ProcessingOutcome.PENDING_REVIEW -> "PENDING_REVIEW"
+                            ProcessingOutcome.IGNORED -> "DUPLICATE"
+                            ProcessingOutcome.PROCESSED -> null
+                        }
+                        diagnostics.recordEvent(bankCode, outcome, reason, raw.postedAtUtcMillis)
                         NotificationIntakeResult(
                             outcome = outcome,
                             bankCode = bankCode,
                             altersBalance = outcome == ProcessingOutcome.PROCESSED,
+                            reason = reason,
                         )
                     }
-                    is ParserResult.PendingReview -> NotificationIntakeResult(
-                        outcome = ProcessingOutcome.PENDING_REVIEW,
-                        bankCode = bankCode,
-                        altersBalance = false,
-                    )
-                    is ParserResult.Ignored -> NotificationIntakeResult(
-                        outcome = ProcessingOutcome.IGNORED,
-                        bankCode = bankCode,
-                        altersBalance = false,
-                    )
+                    is ParserResult.PendingReview -> {
+                        val recorded = automationRepo.recordPendingNotificationEvent(
+                            bankCode = bankCode,
+                            packageName = raw.packageName,
+                            sourceIdentifier = parsed.sourceIdentifier,
+                            postedAtUtcMillis = raw.postedAtUtcMillis,
+                            pending = parsed,
+                        )
+                        if (recorded is PendingEventRecordResult.Inserted) {
+                            AssistedNotificationManager.showPendingEventNotification(
+                                applicationContext,
+                                recorded.event,
+                            )
+                        }
+                        diagnostics.recordEvent(
+                            bankCode = bankCode,
+                            outcome = ProcessingOutcome.PENDING_REVIEW,
+                            reason = parsed.reason,
+                            timestampUtcMillis = raw.postedAtUtcMillis,
+                        )
+                        NotificationIntakeResult(
+                            outcome = ProcessingOutcome.PENDING_REVIEW,
+                            bankCode = bankCode,
+                            altersBalance = false,
+                            reason = parsed.reason,
+                        )
+                    }
+                    is ParserResult.Ignored -> {
+                        diagnostics.recordEvent(
+                            bankCode = bankCode,
+                            outcome = ProcessingOutcome.IGNORED,
+                            reason = parsed.reason,
+                            timestampUtcMillis = raw.postedAtUtcMillis,
+                        )
+                        NotificationIntakeResult(
+                            outcome = ProcessingOutcome.IGNORED,
+                            bankCode = bankCode,
+                            altersBalance = false,
+                            reason = parsed.reason,
+                        )
+                    }
                 }
             },
             logger = SafeEventLogger { decision, outcome ->
                 // Sanitized metadata only: no financial payload logged.
-                if (decision is FilterDecision.Accepted) {
-                    Log.d(TAG, "bank=${decision.bankCode.name} outcome=${outcome.name}")
-                    if (outcome == ProcessingOutcome.PROCESSED) {
-                        FinanceBridgePlugin.notifyTransactionsChanged()
+                when (decision) {
+                    is FilterDecision.Accepted -> {
+                        Log.d(TAG, "bank=${decision.bankCode.name} outcome=${outcome.name}")
+                        if (outcome == ProcessingOutcome.PROCESSED || outcome == ProcessingOutcome.PENDING_REVIEW) {
+                            FinanceBridgePlugin.notifyTransactionsChanged()
+                        }
                     }
+                    FilterDecision.IgnoredSensitiveOtp,
+                    FilterDecision.IgnoredNonFinancial,
+                    FilterDecision.IgnoredGroupSummary,
+                    FilterDecision.IgnoredEmptyContent -> {
+                        Log.d(TAG, "filtered=${decision.javaClass.simpleName}")
+                    }
+                    else -> Unit
                 }
             },
         )
@@ -80,29 +151,53 @@ class BankNotificationListenerService : NotificationListenerService() {
         super.onListenerConnected()
         connected.set(true)
         Log.i(TAG, "listener connected")
+        // Evaluate still-active bank notifications after connect/reconnect without duplicating.
+        executor.execute {
+            runCatching { activeNotifications?.forEach { enqueueStatusBarNotification(it) } }
+                .onFailure { Log.w(TAG, "activeNotifications scan skipped type=${it.javaClass.simpleName}") }
+        }
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         connected.set(false)
         Log.i(TAG, "listener disconnected")
-        // Request rebind when Android disconnects the service (e.g. after transient kill).
-        if (isNotificationAccessGranted(applicationContext)) {
-            requestRebind(ComponentName(applicationContext, BankNotificationListenerService::class.java))
-        }
+        requestRebindIfNeeded(applicationContext)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (!connected.get()) return
         val statusBarNotification = sbn ?: return
+        enqueueStatusBarNotification(statusBarNotification)
+    }
+
+    private fun enqueueStatusBarNotification(statusBarNotification: StatusBarNotification) {
         val pkg = statusBarNotification.packageName ?: return
         if (pkg == packageName) return
+        // Fast-path reject unauthorized packages before reading notification extras.
+        if (!registry.isPackageVerified(pkg)) return
 
-        val extras = statusBarNotification.notification?.extras ?: return
+        val notification = statusBarNotification.notification ?: return
+        val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val extras = notification.extras ?: return
+
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
         val baseText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { line -> line.isNotEmpty() } }
+            ?: emptyList()
         val text = if (!bigText.isNullOrBlank()) bigText else baseText
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+
+        val key = statusBarNotification.key ?: "$pkg:${statusBarNotification.postTime}"
+        val contentHash = Sha256Hasher.sha256Hex("$pkg|$title|$text|${textLines.joinToString("\n")}|$isGroupSummary")
+        synchronized(recentFingerprints) {
+            if (recentFingerprints[key] == contentHash) {
+                return
+            }
+            recentFingerprints[key] = contentHash
+        }
 
         val raw = RawBankNotification(
             packageName = pkg,
@@ -110,7 +205,9 @@ class BankNotificationListenerService : NotificationListenerService() {
             text = text,
             subText = subText,
             postedAtUtcMillis = statusBarNotification.postTime,
-            notificationKey = statusBarNotification.key,
+            notificationKey = key,
+            textLines = textLines,
+            isGroupSummary = isGroupSummary,
         )
 
         executor.execute {
@@ -128,8 +225,10 @@ class BankNotificationListenerService : NotificationListenerService() {
     companion object {
         private const val TAG = "BankNotifListener"
         private const val ENABLED_LISTENERS_SETTING = "enabled_notification_listeners"
+        private const val REBIND_COOLDOWN_MS = 10_000L
 
         private val connected = AtomicBoolean(false)
+        private val lastRebindAttemptMs = AtomicLong(0L)
 
         fun isConnected(): Boolean = connected.get()
 
@@ -142,6 +241,27 @@ class BankNotificationListenerService : NotificationListenerService() {
             val target = ComponentName(context, BankNotificationListenerService::class.java)
                 .flattenToString()
             return enabledListeners.split(':').any { it.equals(target, ignoreCase = true) }
+        }
+
+        /**
+         * Requests Android to rebind the listener when permission is granted but the service
+         * is disconnected. Throttled by [REBIND_COOLDOWN_MS] to prevent rebind loops.
+         */
+        fun requestRebindIfNeeded(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+            if (connected.get() || !isNotificationAccessGranted(context)) return
+
+            val now = System.currentTimeMillis()
+            val prev = lastRebindAttemptMs.get()
+            if (now - prev < REBIND_COOLDOWN_MS) return
+            if (!lastRebindAttemptMs.compareAndSet(prev, now)) return
+
+            runCatching {
+                requestRebind(ComponentName(context.applicationContext, BankNotificationListenerService::class.java))
+                Log.i(TAG, "rebind requested")
+            }.onFailure {
+                Log.w(TAG, "rebind request failed type=${it.javaClass.simpleName}")
+            }
         }
     }
 }

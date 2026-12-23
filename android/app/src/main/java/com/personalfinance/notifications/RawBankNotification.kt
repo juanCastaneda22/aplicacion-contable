@@ -11,4 +11,6 @@ data class RawBankNotification(
     val subText: String? = null,
     val postedAtUtcMillis: Long,
     val notificationKey: String? = null,
+    val textLines: List<String> = emptyList(),
+    val isGroupSummary: Boolean = false,
 )

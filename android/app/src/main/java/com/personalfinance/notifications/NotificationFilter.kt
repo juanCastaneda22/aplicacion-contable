@@ -6,6 +6,7 @@ sealed class FilterDecision {
     data class Accepted(val bankCode: BankCode) : FilterDecision()
     data object IgnoredUnauthorizedPackage : FilterDecision()
     data object IgnoredDisabledBank : FilterDecision()
+    data object IgnoredGroupSummary : FilterDecision()
     data object IgnoredEmptyContent : FilterDecision()
     data object IgnoredSensitiveOtp : FilterDecision()
     data object IgnoredNonFinancial : FilterDecision()
@@ -13,8 +14,8 @@ sealed class FilterDecision {
 
 /**
  * Pure Kotlin filter applied strictly BEFORE any persistence or parser invocation.
- * Discards non-bank apps, disabled banks, OTP/verification codes, security alerts,
- * and promotional/marketing messages.
+ * Discards non-bank apps, disabled banks, group summaries, OTP/verification codes,
+ * security alerts, and promotional/marketing messages.
  */
 class NotificationFilter(
     private val registry: AuthorizedBankRegistry,
@@ -27,7 +28,14 @@ class NotificationFilter(
             return FilterDecision.IgnoredDisabledBank
         }
 
-        val combined = listOfNotNull(notification.title, notification.text, notification.subText)
+        if (notification.isGroupSummary) {
+            return FilterDecision.IgnoredGroupSummary
+        }
+
+        val bodyText = notification.text.takeIf { it.isNotBlank() }
+            ?: notification.textLines.firstOrNull { it.isNotBlank() }
+
+        val combined = listOfNotNull(notification.title, bodyText, notification.subText)
             .joinToString(" ")
             .trim()
 

@@ -5,10 +5,14 @@ import com.personalfinance.integrations.nequi.NequiParser
 import com.personalfinance.integrations.nu.NuParser
 import com.personalfinance.notifications.BankCode
 import com.personalfinance.notifications.RawBankNotification
+import com.personalfinance.repositories.AccountRecord
+import com.personalfinance.repositories.AccountType
+import com.personalfinance.repositories.AutomationRepository
 import com.personalfinance.repositories.TransactionDirection
 import com.personalfinance.repositories.TransactionStatus
 import com.personalfinance.repositories.TransactionType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -105,5 +109,45 @@ class BankParsersTest {
             RawBankNotification("test.bcs", "", "Compra rechazada por $40.000 en Tienda", null, 3_000L, "n-3"),
         ) as ParserResult.Parsed
         assertEquals(TransactionStatus.REJECTED, bcsParsed.movement.status)
+    }
+
+    @Test
+    fun `default production parsers share official packages and report hasValidatedRules as false`() {
+        val registry = BankParserRegistry(
+            listOf(NequiParser(), NuParser(), CajaSocialParser()),
+        )
+        assertFalse(registry.hasValidatedRules(BankCode.NEQUI))
+        assertFalse(registry.hasValidatedRules(BankCode.NU))
+        assertFalse(registry.hasValidatedRules(BankCode.CAJA_SOCIAL))
+        assertEquals(
+            BankCode.CAJA_SOCIAL,
+            registry.findParser(
+                RawBankNotification("com.bcs.retail", "Aviso", "Mensaje", null, 1_000L),
+            )?.bankCode,
+        )
+    }
+
+    @Test
+    fun `AutomationRepository resolves account by productHint without guessing when ambiguous`() {
+        val nuSavings = AccountRecord("acc-sav", "NU", "Cuenta Nu", AccountType.SAVINGS, 0L, 0L, 0L)
+        val nuCard = AccountRecord("acc-cc", "NU", "Tarjeta Nu", AccountType.CREDIT_CARD, 0L, 0L, 0L)
+        val nuSavings2 = AccountRecord("acc-sav-2", "NU", "Ahorros 2", AccountType.SAVINGS, 0L, 0L, 0L)
+
+        // Multiple accounts disambiguated by productHint
+        assertEquals("acc-cc", AutomationRepository.resolveTargetAccountId(listOf(nuSavings, nuCard), "CREDIT_CARD"))
+        assertEquals("acc-sav", AutomationRepository.resolveTargetAccountId(listOf(nuSavings, nuCard), "SAVINGS"))
+
+        // Multiple accounts with no hint -> null (never pick first arbitrarily)
+        assertNull(AutomationRepository.resolveTargetAccountId(listOf(nuSavings, nuCard), null))
+
+        // Multiple accounts of same type -> null
+        assertNull(AutomationRepository.resolveTargetAccountId(listOf(nuSavings, nuSavings2), "SAVINGS"))
+
+        // Single account contradicted by productHint -> null
+        assertNull(AutomationRepository.resolveTargetAccountId(listOf(nuSavings), "CREDIT_CARD"))
+
+        // Single account compatible or no hint -> matched
+        assertEquals("acc-sav", AutomationRepository.resolveTargetAccountId(listOf(nuSavings), null))
+        assertEquals("acc-sav", AutomationRepository.resolveTargetAccountId(listOf(nuSavings), "SAVINGS"))
     }
 }

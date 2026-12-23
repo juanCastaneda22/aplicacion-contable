@@ -16,8 +16,11 @@ import {
   ImportHistoryRecord,
   IntegrationStatus,
   NotificationAccessStatus,
+  PendingNotificationEvent,
   ReconciliationPreview,
   ReconciliationRecord,
+  ResolvePendingNotificationInput,
+  ResolvePendingNotificationResult,
   StatementImportInput,
   StatementImportPreview,
   SuggestedTransfer,
@@ -38,6 +41,7 @@ export const FINANCE_BRIDGE_TOKEN = new InjectionToken<FinanceBridgePlugin>('FIN
 export class FinanceBridgeService {
   private readonly bridge = inject(FINANCE_BRIDGE_TOKEN);
   private readonly transactionsChangedSubject = new Subject<void>();
+  private readonly openPendingEventSubject = new Subject<string>();
   private listenerInitialized = false;
 
   readonly accessStatus = signal<NotificationAccessStatus>({ granted: false, connected: false });
@@ -45,12 +49,18 @@ export class FinanceBridgeService {
   readonly loading = signal<boolean>(false);
   readonly permissionWarning = signal<boolean>(false);
   readonly transactionsChanged$ = this.transactionsChangedSubject.asObservable();
+  readonly openPendingEvent$ = this.openPendingEventSubject.asObservable();
 
   async initialize(): Promise<void> {
     if (!this.listenerInitialized) {
       this.listenerInitialized = true;
       await this.bridge.addListener('transactionsChanged', () => {
         this.transactionsChangedSubject.next();
+      });
+      await this.bridge.addListener('openPendingEvent', (data) => {
+        if (data?.eventId) {
+          this.openPendingEventSubject.next(data.eventId);
+        }
       });
     }
     await this.refreshStatus();
@@ -74,6 +84,31 @@ export class FinanceBridgeService {
 
   async openNotificationSettings(): Promise<void> {
     await this.bridge.openNotificationSettings();
+  }
+
+  async requestPostNotificationsPermission(): Promise<boolean> {
+    const res = await this.bridge.requestPostNotificationsPermission();
+    await this.refreshStatus();
+    return res.granted;
+  }
+
+  async getPendingNotificationEvents(): Promise<PendingNotificationEvent[]> {
+    return (await this.bridge.getPendingNotificationEvents()).events;
+  }
+
+  async resolvePendingNotificationEvent(
+    input: ResolvePendingNotificationInput,
+  ): Promise<ResolvePendingNotificationResult> {
+    return this.bridge.resolvePendingNotificationEvent(input);
+  }
+
+  async dismissPendingNotificationEvent(id: string): Promise<void> {
+    await this.bridge.dismissPendingNotificationEvent({ id });
+  }
+
+  async consumePendingLaunchEvent(): Promise<string | null> {
+    const res = await this.bridge.consumePendingLaunchEvent();
+    return res?.eventId ?? null;
   }
 
   async toggleBank(bank: BankIntegrationStatus): Promise<void> {
