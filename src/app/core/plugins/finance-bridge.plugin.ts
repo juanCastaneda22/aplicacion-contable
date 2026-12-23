@@ -52,6 +52,7 @@ export interface FinanceBridgePlugin {
   ): Promise<ResolvePendingNotificationResult>;
   dismissPendingNotificationEvent(options: { id: string }): Promise<{ ok: boolean }>;
   consumePendingLaunchEvent(): Promise<{ eventId: string | null }>;
+  moveAppToBackground(): Promise<{ ok: boolean }>;
 
   getAccounts(options?: { includeArchived?: boolean }): Promise<{ accounts: Account[] }>;
   createAccount(account: CreateAccount): Promise<Account>;
@@ -96,6 +97,10 @@ export interface FinanceBridgePlugin {
   addListener(
     eventName: 'openPendingEvent',
     listener: (data: { eventId: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'backPressed',
+    listener: () => void,
   ): Promise<PluginListenerHandle>;
 }
 
@@ -271,6 +276,10 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
 
   async consumePendingLaunchEvent(): Promise<{ eventId: string | null }> {
     return { eventId: null };
+  }
+
+  async moveAppToBackground(): Promise<{ ok: boolean }> {
+    return { ok: true };
   }
 
   async getIntegrationStatus(): Promise<IntegrationStatus> {

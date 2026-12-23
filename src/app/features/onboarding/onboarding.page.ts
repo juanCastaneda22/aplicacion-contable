@@ -26,6 +26,7 @@ import {
   IonTitle,
   IonToggle,
   IonToolbar,
+  NavController,
   ToastController,
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
@@ -115,7 +116,7 @@ import {
     <ion-header>
       <ion-toolbar>
         <ion-buttons slot="start">
-          <ion-back-button defaultHref="/tabs/dashboard"></ion-back-button>
+          <ion-back-button [defaultHref]="returnTo()"></ion-back-button>
         </ion-buttons>
         <ion-title>Bancos y notificaciones</ion-title>
         <ion-buttons slot="end">
@@ -317,9 +318,18 @@ import {
                     [(ngModel)]="smsSendersInput"
                   ></ion-input>
                 </ion-item>
-                <ion-button size="small" expand="block" class="ion-margin-top" (click)="saveSmsConfig()">
+                <ion-button
+                  size="small"
+                  expand="block"
+                  class="ion-margin-top"
+                  [disabled]="savingSms()"
+                  (click)="saveSmsConfig()"
+                >
                   Guardar canal de Mensajes
                 </ion-button>
+                @if (isSmsDirty()) {
+                  <p class="unsaved-hint">Tienes cambios sin guardar en el canal de Mensajes.</p>
+                }
               </div>
             }
           </ion-card-content>
@@ -363,10 +373,10 @@ import {
           <ion-button
             expand="block"
             color="primary"
-            routerLink="/tabs/dashboard"
+            (click)="onNavigateExit()"
             data-testid="go-dashboard-btn"
           >
-            Ir al resumen
+            {{ exitButtonLabel() }}
           </ion-button>
           <ion-button
             expand="block"
@@ -391,22 +401,26 @@ import {
             fill="outline"
             color="medium"
             class="ion-margin-top"
-            routerLink="/tabs/dashboard"
+            (click)="onNavigateExit()"
             data-testid="manual-mode-btn"
           >
-            Continuar en modo manual
+            {{ manualExitButtonLabel() }}
           </ion-button>
         }
       </div>
 
       <!-- Review Movement Modal -->
-      <ion-modal [isOpen]="completingEvent() !== null" (didDismiss)="onCloseReviewModal()">
+      <ion-modal
+        [isOpen]="completingEvent() !== null"
+        [canDismiss]="reviewCanDismiss"
+        (didDismiss)="onReviewModalDidDismiss()"
+      >
         <ng-template>
           <ion-header>
             <ion-toolbar>
               <ion-title>Revisar movimiento</ion-title>
               <ion-buttons slot="end">
-                <ion-button fill="clear" (click)="onCloseReviewModal()" aria-label="Cerrar">
+                <ion-button fill="clear" (click)="requestCloseReviewModal()" aria-label="Cerrar">
                   <ion-icon slot="icon-only" name="close-outline"></ion-icon>
                 </ion-button>
               </ion-buttons>
@@ -421,7 +435,7 @@ import {
                       Este movimiento ya fue {{ ev.status === 'RESOLVED' ? 'registrado' : 'descartado' }}.
                     </strong>
                     <p>{{ ev.bankName }} · {{ ev.redactedSummary }}</p>
-                    <ion-button expand="block" fill="outline" routerLink="/tabs/transactions" (click)="onCloseReviewModal()">
+                    <ion-button expand="block" fill="outline" (click)="navigateFromReviewToTransactions()">
                       Ver movimientos
                     </ion-button>
                   </ion-card-content>
@@ -488,22 +502,40 @@ import {
                       </ion-select>
                     </ion-item>
 
-                    <ion-item>
-                      <ion-select
-                        label="Cuenta"
-                        labelPlacement="stacked"
-                        okText="Aceptar"
-                        cancelText="Cancelar"
-                        placeholder="Selecciona una cuenta"
-                        [(ngModel)]="completeAccountId"
-                      >
-                        @for (acc of accountsForCompletingBank(); track acc.id) {
-                          <ion-select-option [value]="acc.id">
-                            {{ formatAccountLabel(acc.name, acc.bankCode) }}
-                          </ion-select-option>
-                        }
-                      </ion-select>
-                    </ion-item>
+                    @if (accountsForCompletingBank().length === 0) {
+                      <ion-item lines="full" data-testid="missing-bank-account-warning">
+                        <ion-label class="ion-text-wrap">
+                          <p class="error-text" style="margin: 0 0 8px;">
+                            No tienes una cuenta activa de {{ ev.bankName }}. Crea una para registrar este movimiento.
+                          </p>
+                          <ion-button
+                            size="small"
+                            fill="outline"
+                            (click)="navigateFromReviewToAccounts()"
+                            data-testid="review-create-account-btn"
+                          >
+                            Crear cuenta
+                          </ion-button>
+                        </ion-label>
+                      </ion-item>
+                    } @else {
+                      <ion-item>
+                        <ion-select
+                          label="Cuenta"
+                          labelPlacement="stacked"
+                          okText="Aceptar"
+                          cancelText="Cancelar"
+                          placeholder="Selecciona una cuenta"
+                          [(ngModel)]="completeAccountId"
+                        >
+                          @for (acc of accountsForCompletingBank(); track acc.id) {
+                            <ion-select-option [value]="acc.id">
+                              {{ formatAccountLabel(acc.name, acc.bankCode) }}
+                            </ion-select-option>
+                          }
+                        </ion-select>
+                      </ion-item>
+                    }
 
                     <ion-item>
                       <ion-input
@@ -559,7 +591,7 @@ import {
                   <ion-button fill="clear" color="danger" (click)="confirmDiscardEvent(ev)">
                     Descartar
                   </ion-button>
-                  <ion-button fill="clear" color="medium" (click)="onCloseReviewModal()">
+                  <ion-button fill="clear" color="medium" (click)="requestCloseReviewModal()">
                     Cerrar
                   </ion-button>
                 </div>
@@ -750,6 +782,11 @@ import {
         margin: 12px 4px 0;
         font-size: 13px;
       }
+      .unsaved-hint {
+        margin: 8px 4px 0;
+        font-size: 12px;
+        color: var(--app-warning);
+      }
     `,
   ],
 })
@@ -757,6 +794,7 @@ export class OnboardingPage implements OnInit, OnDestroy {
   private readonly financeBridge = inject(FinanceBridgeService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly navCtrl = inject(NavController);
   private readonly alertCtrl = inject(AlertController);
   private readonly toastCtrl = inject(ToastController);
 
@@ -764,6 +802,20 @@ export class OnboardingPage implements OnInit, OnDestroy {
   private routeSub?: Subscription;
   private requestedEventId: string | null = null;
   private openedFromNotification = false;
+  private forceDismissReview = false;
+  private reviewInitialSnapshot: {
+    amount: string;
+    description: string;
+    direction: TransactionDirection | '';
+    type: TransactionType | '';
+    accountId: string;
+    categoryId: string;
+  } | null = null;
+  private smsInitialSnapshot = {
+    enabled: false,
+    smsPackage: '',
+    sendersInput: '',
+  };
 
   private readonly visibilityHandler = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -771,6 +823,13 @@ export class OnboardingPage implements OnInit, OnDestroy {
     }
   };
 
+  readonly returnTo = signal<string>('/tabs/dashboard');
+  readonly exitButtonLabel = computed(() =>
+    this.returnTo() === '/tabs/settings' ? 'Volver a Más' : 'Ir al resumen',
+  );
+  readonly manualExitButtonLabel = computed(() =>
+    this.returnTo() === '/tabs/settings' ? 'Volver a Más' : 'Continuar en modo manual',
+  );
   readonly banks = computed(() => this.financeBridge.integrationStatus().banks);
   readonly accessStatus = this.financeBridge.accessStatus;
   readonly permissionWarning = this.financeBridge.permissionWarning;
@@ -781,6 +840,7 @@ export class OnboardingPage implements OnInit, OnDestroy {
   readonly completingEvent = signal<PendingNotificationEvent | null>(null);
   readonly completeError = signal<string | null>(null);
   readonly savingReview = signal<boolean>(false);
+  readonly savingSms = signal<boolean>(false);
   readonly showDiagnostics = signal<boolean>(false);
   readonly smsAvailableApps = signal<CajaSocialSmsConfig['availableApps']>([]);
   readonly categoryPickerOpen = signal<boolean>(false);
@@ -876,6 +936,10 @@ export class OnboardingPage implements OnInit, OnDestroy {
     await this.financeBridge.initialize();
     this.sub = this.financeBridge.transactionsChanged$.subscribe(() => void this.refreshAll());
     this.routeSub = this.route.queryParamMap.subscribe((params) => {
+      const rawReturnTo = params.get('returnTo');
+      if (rawReturnTo && rawReturnTo.startsWith('/') && !rawReturnTo.startsWith('//')) {
+        this.returnTo.set(rawReturnTo);
+      }
       const targetId = params.get('pendingEventId');
       if (targetId) {
         this.requestedEventId = targetId;
@@ -890,12 +954,22 @@ export class OnboardingPage implements OnInit, OnDestroy {
     }
   }
 
+  ionViewWillLeave(): void {
+    this.openedFromNotification = false;
+  }
+
   ngOnDestroy(): void {
+    this.openedFromNotification = false;
     this.sub?.unsubscribe();
     this.routeSub?.unsubscribe();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityHandler);
     }
+  }
+
+  onNavigateExit(): void {
+    this.openedFromNotification = false;
+    void this.navCtrl.navigateBack(this.returnTo());
   }
 
   pendingCountForBank(code: BankIntegrationStatus['code']): number {
@@ -918,19 +992,51 @@ export class OnboardingPage implements OnInit, OnDestroy {
     }
   }
 
+  isSmsDirty(): boolean {
+    return (
+      this.smsEnabled !== this.smsInitialSnapshot.enabled ||
+      this.smsPackage !== this.smsInitialSnapshot.smsPackage ||
+      this.smsSendersInput.trim() !== this.smsInitialSnapshot.sendersInput
+    );
+  }
+
   async saveSmsConfig(): Promise<void> {
-    const senders = this.smsSendersInput
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    const saved = await this.financeBridge.setCajaSocialSmsConfig({
-      enabled: this.smsEnabled,
-      smsPackage: this.smsPackage,
-      senders,
-    });
-    this.smsEnabled = saved.enabled;
-    this.smsPackage = saved.smsPackage;
-    this.smsSendersInput = saved.senders.join(', ');
+    if (this.savingSms()) return;
+    try {
+      this.savingSms.set(true);
+      const senders = this.smsSendersInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      const saved = await this.financeBridge.setCajaSocialSmsConfig({
+        enabled: this.smsEnabled,
+        smsPackage: this.smsPackage,
+        senders,
+      });
+      this.smsEnabled = saved.enabled;
+      this.smsPackage = saved.smsPackage;
+      this.smsSendersInput = saved.senders.join(', ');
+      this.smsInitialSnapshot = {
+        enabled: saved.enabled,
+        smsPackage: saved.smsPackage,
+        sendersInput: this.smsSendersInput.trim(),
+      };
+      const toast = await this.toastCtrl.create({
+        message: saved.enabled ? 'Canal de Mensajes guardado' : 'Canal de Mensajes desactivado',
+        duration: 2200,
+        color: 'success',
+      });
+      await toast.present();
+    } catch (err) {
+      const toast = await this.toastCtrl.create({
+        message: err instanceof Error ? err.message : 'Error guardando configuración de Mensajes',
+        duration: 3000,
+        color: 'danger',
+      });
+      await toast.present();
+    } finally {
+      this.savingSms.set(false);
+    }
   }
 
   async onEnableNotifications(): Promise<void> {
@@ -1013,7 +1119,32 @@ export class OnboardingPage implements OnInit, OnDestroy {
     ];
   }
 
+  isReviewDirty(): boolean {
+    const snap = this.reviewInitialSnapshot;
+    const ev = this.completingEvent();
+    if (!snap || !ev || ev.status !== 'PENDING') return false;
+    return (
+      this.completeAmount !== snap.amount ||
+      this.completeDescription !== snap.description ||
+      this.completeDirection !== snap.direction ||
+      this.completeType !== snap.type ||
+      this.completeAccountId !== snap.accountId ||
+      this.completeCategoryId !== snap.categoryId
+    );
+  }
+
+  readonly reviewCanDismiss = async (): Promise<boolean> => {
+    if (this.forceDismissReview) {
+      this.forceDismissReview = false;
+      return true;
+    }
+    if (!this.isReviewDirty()) return true;
+    return this.confirmDiscardReviewChanges();
+  };
+
   openCompleteModal(ev: PendingNotificationEvent): void {
+    this.categoryPickerOpen.set(false);
+    this.forceDismissReview = false;
     this.completingEvent.set(ev);
     this.completeAmount = ev.detectedAmountMinor
       ? formatCopInputMask(String(ev.detectedAmountMinor / 100).replace('.', ','))
@@ -1029,12 +1160,64 @@ export class OnboardingPage implements OnInit, OnDestroy {
           : '');
     this.completeAccountId = ev.suggestedAccountId ?? '';
     this.completeCategoryId = ev.suggestedCategoryId ?? '';
+    this.reviewInitialSnapshot = {
+      amount: this.completeAmount,
+      description: this.completeDescription,
+      direction: this.completeDirection,
+      type: this.completeType,
+      accountId: this.completeAccountId,
+      categoryId: this.completeCategoryId,
+    };
     this.completeError.set(null);
   }
 
+  async requestCloseReviewModal(): Promise<void> {
+    if (this.isReviewDirty()) {
+      const shouldDiscard = await this.confirmDiscardReviewChanges();
+      if (!shouldDiscard) return;
+    }
+    this.forceDismissReview = true;
+    this.onCloseReviewModal();
+  }
+
+  onReviewModalDidDismiss(): void {
+    this.forceDismissReview = false;
+    this.onCloseReviewModal();
+  }
+
   onCloseReviewModal(): void {
+    this.categoryPickerOpen.set(false);
     this.completingEvent.set(null);
+    this.reviewInitialSnapshot = null;
     this.completeError.set(null);
+    this.openedFromNotification = false;
+  }
+
+  navigateFromReviewToTransactions(): void {
+    this.forceDismissReview = true;
+    this.onCloseReviewModal();
+    void this.navCtrl.navigateRoot('/tabs/transactions');
+  }
+
+  navigateFromReviewToAccounts(): void {
+    this.forceDismissReview = true;
+    this.onCloseReviewModal();
+    void this.navCtrl.navigateRoot('/tabs/accounts');
+  }
+
+  private async confirmDiscardReviewChanges(): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      void this.alertCtrl
+        .create({
+          header: 'Descartar cambios',
+          message: 'Tienes cambios sin guardar en este movimiento. ¿Deseas cerrar?',
+          buttons: [
+            { text: 'Seguir editando', role: 'cancel', handler: () => resolve(false) },
+            { text: 'Descartar', role: 'destructive', handler: () => resolve(true) },
+          ],
+        })
+        .then((alert) => alert.present());
+    });
   }
 
   onCompleteTypeChange(): void {
@@ -1086,7 +1269,9 @@ export class OnboardingPage implements OnInit, OnDestroy {
         return;
       }
 
-      this.completingEvent.set(null);
+      const wasFromNotification = this.openedFromNotification;
+      this.forceDismissReview = true;
+      this.onCloseReviewModal();
       await this.refreshAll();
 
       const toast = await this.toastCtrl.create({
@@ -1097,16 +1282,20 @@ export class OnboardingPage implements OnInit, OnDestroy {
           {
             text: 'Ver movimiento',
             handler: () => {
-              void this.router.navigate(['/tabs/transactions']);
+              void this.navCtrl.navigateRoot('/tabs/transactions');
             },
           },
         ],
       });
       await toast.present();
 
-      if (this.openedFromNotification && this.pendingEvents().length === 0) {
-        this.openedFromNotification = false;
-        await this.router.navigate(['/tabs/dashboard']);
+      if (
+        wasFromNotification &&
+        this.pendingEvents().length === 0 &&
+        this.pendingTransactionsCount() === 0 &&
+        this.missingAccountsBanks().length === 0
+      ) {
+        await this.navCtrl.navigateBack(this.returnTo());
       }
     } catch (err) {
       this.completeError.set(err instanceof Error ? err.message : 'Error registrando movimiento');
@@ -1135,7 +1324,8 @@ export class OnboardingPage implements OnInit, OnDestroy {
 
   async onDismissEvent(ev: PendingNotificationEvent): Promise<void> {
     await this.financeBridge.dismissPendingNotificationEvent(ev.id);
-    this.completingEvent.set(null);
+    this.forceDismissReview = true;
+    this.onCloseReviewModal();
     await this.refreshAll();
   }
 
@@ -1173,6 +1363,11 @@ export class OnboardingPage implements OnInit, OnDestroy {
     this.smsEnabled = cfg.enabled;
     this.smsPackage = cfg.smsPackage;
     this.smsSendersInput = cfg.senders.join(', ');
+    this.smsInitialSnapshot = {
+      enabled: cfg.enabled,
+      smsPackage: cfg.smsPackage,
+      sendersInput: this.smsSendersInput.trim(),
+    };
     this.smsAvailableApps.set(cfg.availableApps);
   }
 
@@ -1198,16 +1393,30 @@ export class OnboardingPage implements OnInit, OnDestroy {
   private async tryAutoOpenRequestedEvent(): Promise<void> {
     if (!this.requestedEventId) return;
     const id = this.requestedEventId;
-    const match = this.pendingEvents().find((e) => e.id === id);
-    if (match) {
-      this.requestedEventId = null;
-      this.openCompleteModal(match);
+    const match =
+      this.pendingEvents().find((e) => e.id === id) ??
+      (await this.financeBridge.getPendingNotificationEventById(id));
+    if (!match) return;
+
+    this.requestedEventId = null;
+    this.stripPendingEventIdFromUrl();
+
+    if (this.completingEvent()?.id === match.id) {
       return;
     }
-    const existing = await this.financeBridge.getPendingNotificationEventById(id);
-    if (existing) {
-      this.requestedEventId = null;
-      this.openCompleteModal(existing);
+    if (this.completingEvent() && this.isReviewDirty()) {
+      const shouldReplace = await this.confirmDiscardReviewChanges();
+      if (!shouldReplace) return;
     }
+    this.openCompleteModal(match);
+  }
+
+  private stripPendingEventIdFromUrl(): void {
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { pendingEventId: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 }

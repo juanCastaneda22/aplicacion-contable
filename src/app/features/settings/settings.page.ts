@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
+  IonBadge,
   IonContent,
   IonHeader,
   IonIcon,
@@ -41,6 +42,7 @@ import { Subscription } from 'rxjs';
 import { Category, ClassificationRule } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
 import { ThemeService } from '../../core/services/theme.service';
+import { EmptyStateComponent } from '../../shared/components/empty-state.component';
 import { priorityLabel } from '../../shared/utils/format.utils';
 
 @Component({
@@ -49,6 +51,7 @@ import { priorityLabel } from '../../shared/utils/format.utils';
   imports: [
     CommonModule,
     RouterLink,
+    EmptyStateComponent,
     IonHeader,
     IonToolbar,
     IonTitle,
@@ -57,6 +60,7 @@ import { priorityLabel } from '../../shared/utils/format.utils';
     IonItem,
     IonIcon,
     IonLabel,
+    IonBadge,
     IonToggle,
   ],
   template: `
@@ -71,7 +75,7 @@ import { priorityLabel } from '../../shared/utils/format.utils';
         <div class="section-label">Herramientas</div>
         <div class="grouped-card">
           <ion-list lines="full">
-            <ion-item button [detail]="true" routerLink="/onboarding">
+            <ion-item button [detail]="true" routerLink="/onboarding" [queryParams]="{ returnTo: '/tabs/settings' }">
               <div class="tool-icon primary" slot="start">
                 <ion-icon name="notifications-outline"></ion-icon>
               </div>
@@ -79,8 +83,13 @@ import { priorityLabel } from '../../shared/utils/format.utils';
                 <h2>Bancos y notificaciones</h2>
                 <p>Permisos, canales bancarios y pendientes</p>
               </ion-label>
+              @if (openPendingCount() > 0) {
+                <ion-badge color="warning" slot="end" class="tabular-nums" data-testid="settings-pending-badge">
+                  {{ openPendingCount() }}
+                </ion-badge>
+              }
             </ion-item>
-            <ion-item button [detail]="true" routerLink="/transfers">
+            <ion-item button [detail]="true" routerLink="/transfers" [queryParams]="{ returnTo: '/tabs/settings' }">
               <div class="tool-icon indigo" slot="start">
                 <ion-icon name="swap-horizontal-outline"></ion-icon>
               </div>
@@ -89,7 +98,7 @@ import { priorityLabel } from '../../shared/utils/format.utils';
                 <p>Confirmar transferencias y pagos de tarjetas</p>
               </ion-label>
             </ion-item>
-            <ion-item button [detail]="true" routerLink="/imports">
+            <ion-item button [detail]="true" routerLink="/imports" [queryParams]="{ returnTo: '/tabs/settings' }">
               <div class="tool-icon blue" slot="start">
                 <ion-icon name="cloud-upload-outline"></ion-icon>
               </div>
@@ -98,7 +107,7 @@ import { priorityLabel } from '../../shared/utils/format.utils';
                 <p>CSV activo · PDF y XLSX próximamente</p>
               </ion-label>
             </ion-item>
-            <ion-item button [detail]="true" routerLink="/reconciliation">
+            <ion-item button [detail]="true" routerLink="/reconciliation" [queryParams]="{ returnTo: '/tabs/settings' }">
               <div class="tool-icon green" slot="start">
                 <ion-icon name="checkmark-done-outline"></ion-icon>
               </div>
@@ -133,29 +142,37 @@ import { priorityLabel } from '../../shared/utils/format.utils';
 
         <div class="section-label">Reglas de clasificación ({{ rules().length }})</div>
         <div class="grouped-card">
-          <ion-list lines="full">
-            @for (rule of rules(); track rule.id) {
-              <ion-item>
-                <div
-                  class="tool-icon"
-                  [style.background]="categoryColor(rule.categoryId) + '20'"
-                  [style.color]="categoryColor(rule.categoryId)"
-                  slot="start"
-                >
-                  <ion-icon [name]="categoryIcon(rule.categoryId)"></ion-icon>
-                </div>
-                <ion-label>
-                  <h2>{{ rule.pattern }}</h2>
-                  <p>
-                    {{ matchTypeLabel(rule.matchType) }} «{{ rule.pattern }}» → {{ categoryName(rule.categoryId) }}
-                  </p>
-                </ion-label>
-                <span class="pill-badge" [class.primary]="rule.priority >= 95" slot="end">
-                  {{ priorityLabel(rule.priority) }}
-                </span>
-              </ion-item>
-            }
-          </ion-list>
+          @if (rules().length === 0) {
+            <app-empty-state
+              icon="pricetag-outline"
+              title="Sin reglas configuradas"
+              description="Al recategorizar un movimiento podrás guardar reglas automáticas aquí."
+            ></app-empty-state>
+          } @else {
+            <ion-list lines="full">
+              @for (rule of rules(); track rule.id) {
+                <ion-item>
+                  <div
+                    class="tool-icon"
+                    [style.background]="categoryColor(rule.categoryId) + '20'"
+                    [style.color]="categoryColor(rule.categoryId)"
+                    slot="start"
+                  >
+                    <ion-icon [name]="categoryIcon(rule.categoryId)"></ion-icon>
+                  </div>
+                  <ion-label>
+                    <h2>{{ rule.pattern }}</h2>
+                    <p>
+                      {{ matchTypeLabel(rule.matchType) }} «{{ rule.pattern }}» → {{ categoryName(rule.categoryId) }}
+                    </p>
+                  </ion-label>
+                  <span class="pill-badge" [class.primary]="rule.priority >= 95" slot="end">
+                    {{ priorityLabel(rule.priority) }}
+                  </span>
+                </ion-item>
+              }
+            </ion-list>
+          }
         </div>
       </div>
     </ion-content>
@@ -218,6 +235,7 @@ export class SettingsPage implements OnInit, OnDestroy {
 
   readonly rules = signal<ClassificationRule[]>([]);
   readonly categories = signal<Category[]>([]);
+  readonly openPendingCount = signal<number>(0);
   readonly priorityLabel = priorityLabel;
 
   constructor() {
@@ -281,11 +299,13 @@ export class SettingsPage implements OnInit, OnDestroy {
   }
 
   private async loadData(): Promise<void> {
-    const [rules, categories] = await Promise.all([
+    const [rules, categories, pendingCount] = await Promise.all([
       this.bridge.getClassificationRules(),
       this.bridge.getCategories(),
+      this.bridge.getOpenPendingCount(),
     ]);
     this.rules.set(rules);
     this.categories.set(categories);
+    this.openPendingCount.set(pendingCount);
   }
 }

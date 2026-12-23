@@ -712,12 +712,31 @@ class FinanceBridgePlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun moveAppToBackground(call: PluginCall) {
+        val act = activity
+        if (act != null) {
+            act.runOnUiThread { act.moveTaskToBack(true) }
+            call.resolve(JSObject().put("ok", true))
+        } else {
+            call.resolve(JSObject().put("ok", false))
+        }
+    }
+
     internal fun emitTransactionsChanged() {
         notifyListeners(EVENT_TRANSACTIONS_CHANGED, JSObject())
     }
 
-    internal fun emitOpenPendingEvent(eventId: String) {
+    internal fun emitOpenPendingEvent(eventId: String): Boolean {
+        if (!hasListeners(EVENT_OPEN_PENDING_EVENT)) return false
         notifyListeners(EVENT_OPEN_PENDING_EVENT, JSObject().put("eventId", eventId))
+        return true
+    }
+
+    internal fun emitBackPressed(): Boolean {
+        if (!hasListeners(EVENT_BACK_PRESSED)) return false
+        notifyListeners(EVENT_BACK_PRESSED, JSObject())
+        return true
     }
 
     private fun runDb(
@@ -866,6 +885,7 @@ class FinanceBridgePlugin : Plugin() {
     companion object {
         const val EVENT_TRANSACTIONS_CHANGED = "transactionsChanged"
         const val EVENT_OPEN_PENDING_EVENT = "openPendingEvent"
+        const val EVENT_BACK_PRESSED = "backPressed"
         private val activeInstances = CopyOnWriteArrayList<WeakReference<FinanceBridgePlugin>>()
 
         @Volatile
@@ -876,8 +896,29 @@ class FinanceBridgePlugin : Plugin() {
         }
 
         fun dispatchOpenPendingEvent(eventId: String) {
-            queuedPendingEventId = eventId
-            activeInstances.forEach { ref -> ref.get()?.emitOpenPendingEvent(eventId) }
+            var delivered = false
+            activeInstances.forEach { ref ->
+                val instance = ref.get() ?: return@forEach
+                if (instance.emitOpenPendingEvent(eventId)) {
+                    delivered = true
+                }
+            }
+            if (delivered) {
+                queuedPendingEventId = null
+            } else {
+                queuedPendingEventId = eventId
+            }
+        }
+
+        fun dispatchBackPressed(): Boolean {
+            var delivered = false
+            activeInstances.forEach { ref ->
+                val instance = ref.get() ?: return@forEach
+                if (instance.emitBackPressed()) {
+                    delivered = true
+                }
+            }
+            return delivered
         }
 
         fun consumeQueuedPendingEventId(): String? {

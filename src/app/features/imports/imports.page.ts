@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
-import { Component, ElementRef, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
+import { Component, ElementRef, OnDestroy, OnInit, ViewChild, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
 import {
   IonAccordion,
   IonAccordionGroup,
@@ -20,7 +21,10 @@ import {
   IonNote,
   IonTitle,
   IonToolbar,
+  NavController,
+  ToastController,
 } from '@ionic/angular/standalone';
+import { Subscription } from 'rxjs';
 import { addIcons } from 'ionicons';
 import {
   closeCircleOutline,
@@ -77,7 +81,7 @@ import {
     <ion-header>
       <ion-toolbar>
         <ion-buttons slot="start">
-          <ion-back-button defaultHref="/tabs/settings"></ion-back-button>
+          <ion-back-button [defaultHref]="returnTo()"></ion-back-button>
         </ion-buttons>
         <ion-title>Importar extractos</ion-title>
       </ion-toolbar>
@@ -147,7 +151,7 @@ import {
         <ion-button
           expand="block"
           class="ion-margin-top"
-          [disabled]="!selectedAccountId || !contentBase64"
+          [disabled]="saving() || !selectedAccountId || !contentBase64"
           (click)="runPreview()"
         >
           Analizar archivo
@@ -174,7 +178,7 @@ import {
                   expand="block"
                   color="primary"
                   class="ion-margin-top"
-                  [disabled]="!p.supported || p.alreadyImported"
+                  [disabled]="saving() || !p.supported || p.alreadyImported"
                   (click)="confirmImport()"
                 >
                   Confirmar importación
@@ -315,14 +319,21 @@ import {
     `,
   ],
 })
-export class ImportsPage implements OnInit {
+export class ImportsPage implements OnInit, OnDestroy {
   private readonly bridge = inject(FinanceBridgeService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly navCtrl = inject(NavController);
+  private readonly toastCtrl = inject(ToastController);
+  private sub?: Subscription;
+  private routeSub?: Subscription;
   @ViewChild('fileInput') fileInput?: ElementRef<HTMLInputElement>;
 
+  readonly returnTo = signal<string>('/tabs/settings');
   readonly accounts = signal<Account[]>([]);
   readonly history = signal<ImportHistoryRecord[]>([]);
   readonly preview = signal<StatementImportPreview | null>(null);
   readonly statusMessage = signal<string | null>(null);
+  readonly saving = signal(false);
   readonly accountPickerOpen = signal(false);
   readonly formatPickerOpen = signal(false);
 
@@ -334,10 +345,10 @@ export class ImportsPage implements OnInit {
 
   readonly formatOptions: SheetPickerOption[] = [
     { value: 'CSV', label: 'CSV (activo)', subtitle: 'Plantilla estándar de columnas' },
-    { value: 'PDF_NEQUI', label: 'PDF Nequi', subtitle: 'Sin soporte aún' },
-    { value: 'PDF_NU', label: 'PDF Nu', subtitle: 'Sin soporte aún' },
-    { value: 'PDF_CAJA_SOCIAL', label: 'PDF Banco Caja Social', subtitle: 'Sin soporte aún' },
-    { value: 'XLSX', label: 'Excel XLSX', subtitle: 'Sin soporte aún' },
+    { value: 'PDF_NEQUI', label: 'PDF Nequi', subtitle: 'Próximamente', disabled: true },
+    { value: 'PDF_NU', label: 'PDF Nu', subtitle: 'Próximamente', disabled: true },
+    { value: 'PDF_CAJA_SOCIAL', label: 'PDF Banco Caja Social', subtitle: 'Próximamente', disabled: true },
+    { value: 'XLSX', label: 'Excel XLSX', subtitle: 'Próximamente', disabled: true },
   ];
 
   readonly accountOptions = computed<SheetPickerOption[]>(() =>
@@ -358,12 +369,32 @@ export class ImportsPage implements OnInit {
 
   async ngOnInit(): Promise<void> {
     await this.bridge.initialize();
+    this.routeSub = this.route.queryParamMap.subscribe((params) => {
+      const rawReturnTo = params.get('returnTo');
+      if (rawReturnTo && rawReturnTo.startsWith('/') && !rawReturnTo.startsWith('//')) {
+        this.returnTo.set(rawReturnTo);
+      }
+    });
+    this.sub = this.bridge.transactionsChanged$.subscribe(() => void this.refreshData());
+    await this.refreshData();
+  }
+
+  ngOnDestroy(): void {
+    this.sub?.unsubscribe();
+    this.routeSub?.unsubscribe();
+  }
+
+  private async refreshData(): Promise<void> {
     const [accounts, history] = await Promise.all([
       this.bridge.getAccounts(false),
       this.bridge.getImportHistory(),
     ]);
     this.accounts.set(accounts);
-    this.selectedAccountId = accounts.length === 1 ? accounts[0].id : '';
+    if (!this.selectedAccountId && accounts.length === 1) {
+      this.selectedAccountId = accounts[0].id;
+    } else if (this.selectedAccountId && !accounts.some((a) => a.id === this.selectedAccountId)) {
+      this.selectedAccountId = accounts.length === 1 ? accounts[0].id : '';
+    }
     this.history.set(history);
   }
 
@@ -424,7 +455,9 @@ export class ImportsPage implements OnInit {
   }
 
   async runPreview(): Promise<void> {
+    if (this.saving()) return;
     try {
+      this.saving.set(true);
       this.statusMessage.set(null);
       const result = await this.bridge.previewStatementImport({
         accountId: this.selectedAccountId,
@@ -436,18 +469,45 @@ export class ImportsPage implements OnInit {
     } catch (err) {
       this.preview.set(null);
       this.statusMessage.set(err instanceof Error ? err.message : 'Error analizando el archivo');
+    } finally {
+      this.saving.set(false);
     }
   }
 
   async confirmImport(): Promise<void> {
-    const record = await this.bridge.confirmStatementImport({
-      accountId: this.selectedAccountId,
-      fileName: this.fileName,
-      format: this.selectedFormat,
-      contentBase64: this.contentBase64,
-    });
-    this.statusMessage.set(`Importación completada: ${record.importedCount} movimientos.`);
-    this.preview.set(null);
-    this.history.set(await this.bridge.getImportHistory());
+    if (this.saving()) return;
+    try {
+      this.saving.set(true);
+      const record = await this.bridge.confirmStatementImport({
+        accountId: this.selectedAccountId,
+        fileName: this.fileName,
+        format: this.selectedFormat,
+        contentBase64: this.contentBase64,
+      });
+      this.clearFile();
+      this.statusMessage.set(`Importación completada: ${record.importedCount} movimientos.`);
+      this.history.set(await this.bridge.getImportHistory());
+      const toast = await this.toastCtrl.create({
+        message: `Importación completada: ${record.importedCount} movimientos.`,
+        duration: 3500,
+        color: 'success',
+        buttons: [
+          {
+            text: 'Ver movimientos',
+            handler: () => {
+              void this.navCtrl.navigateRoot('/tabs/transactions');
+            },
+          },
+        ],
+      });
+      await toast.present();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error confirmando la importación';
+      this.statusMessage.set(msg);
+      const toast = await this.toastCtrl.create({ message: msg, duration: 3000, color: 'danger' });
+      await toast.present();
+    } finally {
+      this.saving.set(false);
+    }
   }
 }

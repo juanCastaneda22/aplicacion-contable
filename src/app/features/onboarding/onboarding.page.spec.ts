@@ -242,4 +242,129 @@ describe('OnboardingPage', () => {
 
     expect(openSettingsSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('uses returnTo query param for exit label and does not auto-redirect when missing accounts remain', async () => {
+    const { ActivatedRoute, Router, convertToParamMap } = await import('@angular/router');
+    const { NavController } = await import('@ionic/angular/standalone');
+    const { BehaviorSubject } = await import('rxjs');
+
+    const queryParams$ = new BehaviorSubject(
+      convertToParamMap({ returnTo: '/tabs/settings', pendingEventId: 'ev-origin' }),
+    );
+    const pendingEv = {
+      id: 'ev-origin',
+      bankCode: 'NEQUI' as const,
+      bankName: 'Nequi',
+      packageName: 'com.nequi.MobileApp',
+      sourceIdentifier: 'k-origin',
+      detectedDirection: 'DEBIT' as const,
+      detectedType: 'EXPENSE' as const,
+      detectedAmountMinor: 2_500_000,
+      suggestedAccountId: 'acc-nequi',
+      suggestedCategoryId: null,
+      productHint: null,
+      redactedSummary: 'Pago café',
+      reference: null,
+      reason: 'CONFIRMATION_REQUIRED',
+      status: 'PENDING' as const,
+      resolvedTransactionId: null,
+      notificationId: 10099,
+      postedAtUtcMillis: Date.now(),
+      missingFields: [] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
+    };
+
+    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [pendingEv] });
+    vi.spyOn(mockBridge, 'getAccounts').mockResolvedValue({ accounts: [] });
+
+    TestBed.overrideProvider(ActivatedRoute, {
+      useValue: { queryParamMap: queryParams$.asObservable() },
+    });
+    const navCtrl = TestBed.inject(NavController);
+    const navBackSpy = vi.spyOn(navCtrl, 'navigateBack').mockResolvedValue(true);
+    const router = TestBed.inject(Router);
+    const stripSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+
+    const fixture = TestBed.createComponent(OnboardingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    expect(comp.returnTo()).toBe('/tabs/settings');
+    expect(comp.exitButtonLabel()).toBe('Volver a Más');
+    expect(comp.completingEvent()?.id).toBe('ev-origin');
+    expect(stripSpy).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({
+        queryParams: { pendingEventId: null },
+        queryParamsHandling: 'merge',
+        replaceUrl: true,
+      }),
+    );
+
+    // Since no active account exists for Nequi, review modal exposes missing account warning
+    expect(comp.accountsForCompletingBank()).toHaveLength(0);
+
+    // Resolving event while missingAccountsBanks().length > 0 must NOT auto-redirect
+    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [] });
+    vi.spyOn(mockBridge, 'resolvePendingNotificationEvent').mockResolvedValue({
+      status: 'RESOLVED',
+      transactionId: 'tx-origin',
+      event: { ...pendingEv, status: 'RESOLVED' },
+    });
+    comp.completeAccountId = 'acc-nequi';
+    await comp.submitCompleteEvent();
+    expect(navBackSpy).not.toHaveBeenCalled();
+
+    comp.onNavigateExit();
+    expect(navBackSpy).toHaveBeenCalledWith('/tabs/settings');
+  });
+
+  it('tracks dirty state in review modal and prompts before discarding edits', async () => {
+    const { AlertController } = await import('@ionic/angular/standalone');
+    const pendingEv = {
+      id: 'ev-dirty',
+      bankCode: 'NEQUI' as const,
+      bankName: 'Nequi',
+      packageName: 'com.nequi.MobileApp',
+      sourceIdentifier: 'k-dirty',
+      detectedDirection: 'DEBIT' as const,
+      detectedType: 'EXPENSE' as const,
+      detectedAmountMinor: 1_000_000,
+      suggestedAccountId: 'acc-1',
+      suggestedCategoryId: null,
+      productHint: null,
+      redactedSummary: 'Compra tienda',
+      reference: null,
+      reason: 'CONFIRMATION_REQUIRED',
+      status: 'PENDING' as const,
+      resolvedTransactionId: null,
+      notificationId: 10100,
+      postedAtUtcMillis: Date.now(),
+      missingFields: [] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
+    };
+
+    const alertCtrl = TestBed.inject(AlertController);
+    const createAlertSpy = vi.spyOn(alertCtrl, 'create').mockResolvedValue({
+      present: vi.fn().mockResolvedValue(undefined),
+    } as unknown as HTMLIonAlertElement);
+
+    const fixture = TestBed.createComponent(OnboardingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const comp = fixture.componentInstance;
+    comp.openCompleteModal(pendingEv);
+    expect(comp.isReviewDirty()).toBe(false);
+
+    comp.completeAmount = '25000';
+    expect(comp.isReviewDirty()).toBe(true);
+
+    // Calling canDismiss should open confirmation alert when dirty
+    void comp.reviewCanDismiss();
+    await fixture.whenStable();
+    expect(createAlertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ header: 'Descartar cambios' }),
+    );
+  });
 });

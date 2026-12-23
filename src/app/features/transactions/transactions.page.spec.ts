@@ -1,20 +1,35 @@
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
-import { AlertController } from '@ionic/angular/standalone';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { AlertController, ToastController } from '@ionic/angular/standalone';
+import { BehaviorSubject } from 'rxjs';
+import { vi } from 'vitest';
 import { FinanceBridgeWeb } from '../../core/plugins/finance-bridge.plugin';
 import { FINANCE_BRIDGE_TOKEN } from '../../core/services/finance-bridge.service';
 import { TransactionsPage } from './transactions.page';
 
 describe('TransactionsPage', () => {
   let webBridge: FinanceBridgeWeb;
-  let lastAlertButtons: Array<{ text: string; handler?: () => void }> = [];
+  let lastAlertButtons: Array<{ text: string; role?: string; handler?: () => void }> = [];
+  let lastToastOpts: { message: string; buttons?: Array<{ text: string; handler?: () => void }> } | null = null;
+  let nextAlertDismissRole: string | undefined;
 
   beforeEach(async () => {
     webBridge = new FinanceBridgeWeb();
     lastAlertButtons = [];
+    lastToastOpts = null;
+    nextAlertDismissRole = undefined;
     const mockAlertCtrl = {
-      create: async (opts: { buttons: Array<{ text: string; handler?: () => void }> }) => {
+      create: async (opts: { buttons: Array<{ text: string; role?: string; handler?: () => void }> }) => {
         lastAlertButtons = opts.buttons;
+        return {
+          present: async () => {},
+          onDidDismiss: async () => ({ role: nextAlertDismissRole }),
+        };
+      },
+    };
+    const mockToastCtrl = {
+      create: async (opts: { message: string; buttons?: Array<{ text: string; handler?: () => void }> }) => {
+        lastToastOpts = opts;
         return { present: async () => {} };
       },
     };
@@ -24,6 +39,7 @@ describe('TransactionsPage', () => {
         provideRouter([]),
         { provide: FINANCE_BRIDGE_TOKEN, useValue: webBridge },
         { provide: AlertController, useValue: mockAlertCtrl },
+        { provide: ToastController, useValue: mockToastCtrl },
       ],
     }).compileComponents();
   });
@@ -63,5 +79,72 @@ describe('TransactionsPage', () => {
     await fixture.whenStable();
     await component.loadTransactions();
     expect(component.transactions()[0].status).toBe('REVERSED');
+    await vi.waitFor(() => {
+      expect(lastToastOpts?.buttons?.some((b) => b.text === 'Deshacer')).toBe(true);
+    });
+  });
+
+  it('filters category options by formType, guards dirty edits, and restores detail on cancel', async () => {
+    const acc = await webBridge.createAccount({
+      bankCode: 'NU',
+      name: 'Nu',
+      type: 'SAVINGS',
+      initialBalanceMinor: 100_000,
+      cutoffDate: 0,
+    });
+    const tx = await webBridge.createTransaction({
+      accountId: acc.id,
+      direction: 'DEBIT',
+      type: 'EXPENSE',
+      amountMinor: 500_000,
+      description: 'Café',
+      transactionAt: Date.now(),
+    });
+
+    const fixture = TestBed.createComponent(TransactionsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+
+    component.formType = 'INCOME';
+    const incomeOpts = component.categoryPickerOptions().filter((o) => o.value !== '');
+    expect(incomeOpts.length).toBe(6);
+
+    component.openDetail(tx);
+    component.editFromDetail(tx);
+    expect(component.detailTx()).toBeNull();
+    expect(component.modalOpen()).toBe(true);
+
+    component.formDescription = 'Editado';
+    nextAlertDismissRole = 'cancel';
+    expect(await component.canDismissModal()).toBe(false);
+
+    component.onCreateEditDismissed();
+    expect(component.detailTx()?.id).toBe(tx.id);
+  });
+
+  it('applies initial queryParam filters and counts active advanced filters', async () => {
+    const acc = await webBridge.createAccount({
+      bankCode: 'NU',
+      name: 'Nu',
+      type: 'SAVINGS',
+      initialBalanceMinor: 100_000,
+      cutoffDate: 0,
+    });
+    const initialMap = convertToParamMap({ accountId: acc.id, type: 'EXPENSE', resetFilters: '1' });
+    const paramSubject = new BehaviorSubject(initialMap);
+    TestBed.overrideProvider(ActivatedRoute, {
+      useValue: {
+        snapshot: { queryParamMap: initialMap },
+        queryParamMap: paramSubject.asObservable(),
+      },
+    });
+
+    const fixture = TestBed.createComponent(TransactionsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+
+    expect(component.filterAccountId).toBe(acc.id);
+    expect(component.filterType).toBe('EXPENSE');
+    expect(component.activeAdvancedFilters()).toBe(1);
   });
 });

@@ -1,7 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import {
   AlertController,
   IonBadge,
@@ -22,6 +22,7 @@ import {
   IonTitle,
   IonToolbar,
   IonCheckbox,
+  ToastController,
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
 import {
@@ -122,8 +123,18 @@ interface GroupedTransactions {
       <ion-toolbar>
         <ion-title>Movimientos</ion-title>
         <ion-buttons slot="end">
-          <ion-button fill="clear" (click)="filtersOpen.set(!filtersOpen())" aria-label="Filtros">
+          <ion-button
+            fill="clear"
+            class="filter-btn"
+            (click)="filtersOpen.set(!filtersOpen())"
+            aria-label="Filtros"
+          >
             <ion-icon slot="icon-only" name="funnel-outline"></ion-icon>
+            @if (activeAdvancedFilters() > 0) {
+              <ion-badge color="primary" class="filter-badge tabular-nums" data-testid="active-filter-badge">
+                {{ activeAdvancedFilters() }}
+              </ion-badge>
+            }
           </ion-button>
           <ion-button
             fill="solid"
@@ -142,7 +153,8 @@ interface GroupedTransactions {
         <ion-searchbar
           placeholder="Buscar movimientos..."
           [value]="searchText"
-          (ionInput)="onSearch($event.detail.value ?? '')"
+          (ionInput)="onSearchInput($event.detail.value ?? '')"
+          (ionClear)="onSearch('')"
         ></ion-searchbar>
       </ion-toolbar>
     </ion-header>
@@ -213,13 +225,23 @@ interface GroupedTransactions {
 
         @if (transactions().length === 0) {
           <div class="grouped-card">
-            <app-empty-state
-              icon="receipt-outline"
-              title="Sin movimientos para mostrar"
-              description="No hay registros que coincidan con los filtros seleccionados."
-              actionLabel="Limpiar filtros"
-              (actionClick)="clearFilters()"
-            ></app-empty-state>
+            @if (!hasAnyTransactions() && !hasAnyActiveFilters()) {
+              <app-empty-state
+                icon="receipt-outline"
+                title="Sin movimientos aún"
+                description="Registra tu primer ingreso, gasto o transferencia para empezar."
+                actionLabel="Registrar movimiento"
+                (actionClick)="openCreate()"
+              ></app-empty-state>
+            } @else {
+              <app-empty-state
+                icon="receipt-outline"
+                title="Sin resultados"
+                description="No hay movimientos que coincidan con los filtros seleccionados."
+                actionLabel="Limpiar filtros"
+                (actionClick)="clearFilters()"
+              ></app-empty-state>
+            }
           </div>
         } @else {
           @for (group of groupedTransactions(); track group.label) {
@@ -348,19 +370,27 @@ interface GroupedTransactions {
       </ion-modal>
 
       <!-- Create / Edit Modal -->
-      <ion-modal [isOpen]="modalOpen()" (didDismiss)="modalOpen.set(false)">
+      <ion-modal [isOpen]="modalOpen()" [canDismiss]="canDismissModal" (didDismiss)="onCreateEditDismissed()">
         <ng-template>
           <ion-header>
             <ion-toolbar>
               <ion-title>{{ editingId() ? 'Editar movimiento' : 'Nuevo movimiento' }}</ion-title>
               <ion-buttons slot="end">
-                <ion-button fill="clear" (click)="modalOpen.set(false)" aria-label="Cerrar">
+                <ion-button fill="clear" (click)="requestCloseModal()" aria-label="Cerrar">
                   <ion-icon slot="icon-only" name="close-outline"></ion-icon>
                 </ion-button>
               </ion-buttons>
             </ion-toolbar>
           </ion-header>
           <ion-content class="ion-padding">
+            @if (accounts().length === 0) {
+              <div class="no-account-banner">
+                <span>Necesitas crear una cuenta antes de registrar movimientos.</span>
+                <ion-button size="small" fill="outline" (click)="goToCreateAccount()">
+                  Crear cuenta
+                </ion-button>
+              </div>
+            }
             <div class="grouped-card">
               <ion-list lines="full">
                 <ion-item button [detail]="true" (click)="accountPickerOpen.set(true)">
@@ -441,8 +471,8 @@ interface GroupedTransactions {
             @if (formError()) {
               <p class="error-text">{{ formError() }}</p>
             }
-            <ion-button expand="block" class="ion-margin-top" (click)="saveTransaction()">
-              Guardar movimiento
+            <ion-button expand="block" class="ion-margin-top" [disabled]="saving()" (click)="saveTransaction()">
+              {{ saving() ? 'Guardando...' : 'Guardar movimiento' }}
             </ion-button>
           </ion-content>
         </ng-template>
@@ -476,6 +506,31 @@ interface GroupedTransactions {
       }
       .search-toolbar {
         --border-width: 0 0 1px 0;
+      }
+      .filter-btn {
+        position: relative;
+      }
+      .filter-badge {
+        position: absolute;
+        top: 2px;
+        right: 2px;
+        font-size: 10px;
+        min-width: 15px;
+        height: 15px;
+        line-height: 15px;
+        padding: 0 4px;
+        border-radius: 999px;
+      }
+      .no-account-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 12px 14px;
+        margin-bottom: 12px;
+        border-radius: 14px;
+        background: var(--app-surface-subtle);
+        font-size: 13px;
       }
       .new-pill-btn {
         --border-radius: 999px;
@@ -603,16 +658,25 @@ interface GroupedTransactions {
 export class TransactionsPage implements OnInit, OnDestroy {
   private readonly bridge = inject(FinanceBridgeService);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly alertCtrl = inject(AlertController);
+  private readonly toastCtrl = inject(ToastController);
   private sub?: Subscription;
   private routeSub?: Subscription;
+  private searchTimer?: ReturnType<typeof setTimeout>;
+  private initialFormSnapshot = '';
+  private returnToDetailTx: Transaction | null = null;
+  private closedBySave = false;
 
   readonly accounts = signal<Account[]>([]);
   readonly categories = signal<Category[]>([]);
   readonly transactions = signal<Transaction[]>([]);
   readonly pendingCount = signal<number>(0);
+  readonly activeAdvancedFilters = signal<number>(0);
+  readonly hasAnyTransactions = signal<boolean>(false);
   readonly filtersOpen = signal(false);
   readonly modalOpen = signal(false);
+  readonly saving = signal(false);
   readonly detailTx = signal<Transaction | null>(null);
   readonly editingId = signal<string | null>(null);
   readonly formError = signal<string | null>(null);
@@ -642,15 +706,17 @@ export class TransactionsPage implements OnInit, OnDestroy {
     })),
   );
 
-  readonly categoryPickerOptions = computed<SheetPickerOption[]>(() => [
-    { value: '', label: 'Sin categoría', icon: 'pricetag-outline', color: '#9ca3af' },
-    ...this.categories().map((c) => ({
-      value: c.id,
-      label: c.name,
-      icon: c.icon,
-      color: c.color,
-    })),
-  ]);
+  categoryPickerOptions(): SheetPickerOption[] {
+    return [
+      { value: '', label: 'Sin categoría', icon: 'pricetag-outline', color: '#9ca3af' },
+      ...this.categoriesForFormType().map((c) => ({
+        value: c.id,
+        label: c.name,
+        icon: c.icon,
+        color: c.color,
+      })),
+    ];
+  }
 
   searchText = '';
   filterBank?: BankCode;
@@ -713,19 +779,18 @@ export class TransactionsPage implements OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     await this.bridge.initialize();
     this.sub = this.bridge.transactionsChanged$.subscribe(() => void this.refreshAll());
+    const consumedInitial = this.applyQueryParams(this.route.snapshot.queryParamMap);
+    if (consumedInitial) {
+      this.clearUrlQueryParams();
+    }
+    let firstEmit = true;
     this.routeSub = this.route.queryParamMap.subscribe((params) => {
-      if (params.get('resetFilters') === '1') {
-        this.filterBank = undefined;
-        this.filterAccountId = undefined;
-        this.filterCategoryId = undefined;
-        this.filterType = undefined;
-        this.filterFromDate = '';
-        this.filterToDate = '';
-        this.searchText = '';
+      if (firstEmit) {
+        firstEmit = false;
+        return;
       }
-      const st = params.get('status');
-      if (st === 'PENDING') {
-        this.filterStatus = 'PENDING';
+      if (this.applyQueryParams(params)) {
+        this.clearUrlQueryParams();
         void this.loadTransactions();
       }
     });
@@ -735,6 +800,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     this.sub?.unsubscribe();
     this.routeSub?.unsubscribe();
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer);
+    }
   }
 
   async refreshAll(): Promise<void> {
@@ -750,6 +818,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
   }
 
   async loadTransactions(): Promise<void> {
+    this.activeAdvancedFilters.set(this.countAdvancedFilters());
     const filters: TransactionFilters = {
       bankCode: this.filterBank,
       accountId: this.filterAccountId,
@@ -760,10 +829,46 @@ export class TransactionsPage implements OnInit, OnDestroy {
       fromUtcMillis: this.filterFromDate ? Date.parse(`${this.filterFromDate}T05:00:00.000Z`) : undefined,
       toUtcMillis: this.filterToDate ? Date.parse(`${this.filterToDate}T23:59:59.999-05:00`) : undefined,
     };
-    this.transactions.set(await this.bridge.getTransactions(filters));
+    const list = await this.bridge.getTransactions(filters);
+    this.transactions.set(list);
+    if (list.length > 0) {
+      this.hasAnyTransactions.set(true);
+    } else if (this.hasAnyActiveFilters()) {
+      const all = await this.bridge.getTransactions({});
+      this.hasAnyTransactions.set(all.length > 0);
+    } else {
+      this.hasAnyTransactions.set(false);
+    }
+  }
+
+  hasAnyActiveFilters(): boolean {
+    return Boolean(
+      this.filterBank ||
+        this.filterAccountId ||
+        this.filterCategoryId ||
+        this.filterType ||
+        this.filterStatus ||
+        this.filterFromDate ||
+        this.filterToDate ||
+        this.searchText.trim(),
+    );
+  }
+
+  onSearchInput(value: string): void {
+    this.searchText = value;
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer);
+    }
+    this.searchTimer = setTimeout(() => {
+      void this.loadTransactions();
+    }, 250);
   }
 
   async onSearch(value: string): Promise<void> {
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = undefined;
+    }
     this.searchText = value;
     await this.loadTransactions();
   }
@@ -798,12 +903,12 @@ export class TransactionsPage implements OnInit, OnDestroy {
   }
 
   editFromDetail(tx: Transaction): void {
+    this.returnToDetailTx = tx;
     this.detailTx.set(null);
     this.openEdit(tx);
   }
 
   voidFromDetail(tx: Transaction): void {
-    this.detailTx.set(null);
     void this.onVoid(tx);
   }
 
@@ -839,6 +944,8 @@ export class TransactionsPage implements OnInit, OnDestroy {
   }
 
   openCreate(): void {
+    this.returnToDetailTx = null;
+    this.closedBySave = false;
     this.editingId.set(null);
     this.formAccountId = this.accounts()[0]?.id ?? '';
     this.formType = 'EXPENSE';
@@ -849,11 +956,14 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.formReference = '';
     this.formDate = toDateInputValue(Date.now());
     this.formStatus = 'CONFIRMED';
+    this.saveFutureRule = false;
     this.formError.set(null);
+    this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
   }
 
   openEdit(tx: Transaction): void {
+    this.closedBySave = false;
     this.editingId.set(tx.id);
     this.formAccountId = tx.accountId;
     this.formType = tx.type;
@@ -866,7 +976,53 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.formStatus = tx.status;
     this.saveFutureRule = false;
     this.formError.set(null);
+    this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
+  }
+
+  isFormDirty(): boolean {
+    return this.formSnapshot() !== this.initialFormSnapshot;
+  }
+
+  readonly canDismissModal = async (_data?: unknown, role?: string): Promise<boolean> => {
+    if (role === 'saved' || !this.isFormDirty()) return true;
+    const alert = await this.alertCtrl.create({
+      header: '¿Descartar cambios?',
+      message: 'Tienes cambios sin guardar en este movimiento.',
+      buttons: [
+        { text: 'Seguir editando', role: 'cancel' },
+        { text: 'Descartar', role: 'destructive' },
+      ],
+    });
+    await alert.present();
+    const res = await alert.onDidDismiss();
+    return res.role === 'destructive';
+  };
+
+  async requestCloseModal(): Promise<void> {
+    if (await this.canDismissModal()) {
+      this.modalOpen.set(false);
+    }
+  }
+
+  onCreateEditDismissed(): void {
+    this.modalOpen.set(false);
+    if (!this.closedBySave && this.returnToDetailTx) {
+      const tx = this.returnToDetailTx;
+      this.returnToDetailTx = null;
+      this.detailTx.set(tx);
+    } else {
+      this.returnToDetailTx = null;
+    }
+    this.closedBySave = false;
+  }
+
+  async goToCreateAccount(): Promise<void> {
+    if (await this.canDismissModal()) {
+      this.returnToDetailTx = null;
+      this.modalOpen.set(false);
+      void this.router.navigate(['/tabs/accounts']);
+    }
   }
 
   onTypeChange(): void {
@@ -875,10 +1031,18 @@ export class TransactionsPage implements OnInit, OnDestroy {
     } else if (this.formType === 'EXPENSE') {
       this.formDirection = 'DEBIT';
     }
+    if (this.formCategoryId) {
+      const allowed = this.categoriesForFormType();
+      if (!allowed.some((c) => c.id === this.formCategoryId)) {
+        this.formCategoryId = '';
+      }
+    }
   }
 
   async saveTransaction(): Promise<void> {
+    if (this.saving()) return;
     try {
+      this.saving.set(true);
       this.formError.set(null);
       if (!this.formAccountId) throw new Error('Crea o selecciona una cuenta primero');
       if (!this.formDescription.trim()) throw new Error('Ingresa una descripción');
@@ -888,6 +1052,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
       if (!Number.isFinite(transactionAt)) throw new Error('Fecha inválida');
 
       const id = this.editingId();
+      let ruleSaved = false;
       if (id) {
         await this.bridge.updateTransaction({
           id,
@@ -908,6 +1073,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
             categoryId: this.formCategoryId,
             priority: 95,
           });
+          ruleSaved = true;
         }
       } else {
         await this.bridge.createTransaction({
@@ -922,10 +1088,21 @@ export class TransactionsPage implements OnInit, OnDestroy {
           status: this.formStatus,
         });
       }
+      this.initialFormSnapshot = this.formSnapshot();
+      this.closedBySave = true;
+      this.returnToDetailTx = null;
       this.modalOpen.set(false);
-      await this.loadTransactions();
+      await this.refreshAll();
+      const message = id
+        ? ruleSaved
+          ? 'Movimiento actualizado y regla guardada'
+          : 'Movimiento actualizado'
+        : 'Movimiento registrado';
+      await this.showToast(message);
     } catch (err) {
       this.formError.set(err instanceof Error ? err.message : 'Error guardando el movimiento');
+    } finally {
+      this.saving.set(false);
     }
   }
 
@@ -948,8 +1125,119 @@ export class TransactionsPage implements OnInit, OnDestroy {
   }
 
   private async performVoid(tx: Transaction): Promise<void> {
+    const previousStatus: TransactionStatus = tx.status === 'PENDING' ? 'PENDING' : 'CONFIRMED';
     await this.bridge.voidTransaction(tx.id);
-    await this.loadTransactions();
+    if (this.detailTx()?.id === tx.id) {
+      this.detailTx.set(null);
+    }
+    await this.refreshAll();
+    const toast = await this.toastCtrl.create({
+      message: 'Movimiento anulado',
+      duration: 4000,
+      color: 'warning',
+      buttons: [
+        {
+          text: 'Deshacer',
+          handler: () => {
+            void this.undoVoid(tx.id, previousStatus);
+          },
+        },
+      ],
+    });
+    await toast.present();
+  }
+
+  private async undoVoid(id: string, restoreStatus: TransactionStatus): Promise<void> {
+    await this.bridge.updateTransaction({ id, status: restoreStatus });
+    await this.refreshAll();
+    await this.showToast('Movimiento restaurado');
+  }
+
+  private applyQueryParams(params: { get(name: string): string | null }): boolean {
+    const reset = params.get('resetFilters') === '1';
+    const st = params.get('status');
+    const type = params.get('type');
+    const accountId = params.get('accountId');
+    const categoryId = params.get('categoryId');
+
+    if (!reset && !st && !type && !accountId && !categoryId) {
+      return false;
+    }
+    if (reset) {
+      this.filterBank = undefined;
+      this.filterAccountId = undefined;
+      this.filterCategoryId = undefined;
+      this.filterType = undefined;
+      this.filterStatus = undefined;
+      this.filterFromDate = '';
+      this.filterToDate = '';
+      this.searchText = '';
+    }
+    if (st === 'PENDING' || st === 'CONFIRMED' || st === 'REVERSED' || st === 'REJECTED') {
+      this.filterStatus = st;
+    }
+    if (type === 'INCOME' || type === 'EXPENSE' || type === 'TRANSFER' || type === 'REFUND' || type === 'ADJUSTMENT') {
+      this.filterType = type;
+    }
+    if (accountId) {
+      this.filterAccountId = accountId;
+    }
+    if (categoryId) {
+      this.filterCategoryId = categoryId;
+    }
+    return true;
+  }
+
+  private clearUrlQueryParams(): void {
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: {},
+      replaceUrl: true,
+    });
+  }
+
+  private countAdvancedFilters(): number {
+    let count = 0;
+    if (this.filterBank) count++;
+    if (this.filterAccountId) count++;
+    if (this.filterCategoryId) count++;
+    if (this.filterFromDate) count++;
+    if (this.filterToDate) count++;
+    return count;
+  }
+
+  private categoriesForFormType(): Category[] {
+    if (this.formType === 'INCOME' || this.formType === 'REFUND') {
+      return this.categories().filter((c) => c.type === 'INCOME');
+    }
+    if (this.formType === 'EXPENSE') {
+      return this.categories().filter((c) => c.type === 'EXPENSE');
+    }
+    return this.categories();
+  }
+
+  private formSnapshot(): string {
+    return JSON.stringify({
+      accountId: this.formAccountId,
+      type: this.formType,
+      direction: this.formDirection,
+      amount: this.formAmount,
+      categoryId: this.formCategoryId,
+      description: this.formDescription,
+      reference: this.formReference,
+      date: this.formDate,
+      status: this.formStatus,
+      saveFutureRule: this.saveFutureRule,
+    });
+  }
+
+  private async showToast(message: string): Promise<void> {
+    const toast = await this.toastCtrl.create({
+      message,
+      duration: 2600,
+      color: 'success',
+    });
+    await toast.present();
   }
 
   statusColor(status: TransactionStatus): string {

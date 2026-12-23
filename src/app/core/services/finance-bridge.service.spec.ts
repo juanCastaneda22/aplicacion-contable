@@ -9,6 +9,8 @@ describe('FinanceBridgeService', () => {
   let accessResponse: NotificationAccessStatus;
   let integrationResponse: IntegrationStatus;
   let transactionsChangedCb: (() => void) | null;
+  let backPressedCb: (() => void) | null;
+  let openPendingEventCb: ((data: { eventId: string }) => void) | null;
 
   beforeEach(() => {
     accessResponse = { granted: true, connected: true };
@@ -20,6 +22,8 @@ describe('FinanceBridgeService', () => {
       ],
     };
     transactionsChangedCb = null;
+    backPressedCb = null;
+    openPendingEventCb = null;
 
     mockBridge = new FinanceBridgeWeb();
     vi.spyOn(mockBridge, 'getNotificationAccessStatus').mockImplementation(async () => accessResponse);
@@ -32,7 +36,11 @@ describe('FinanceBridgeService', () => {
     });
     vi.spyOn(mockBridge, 'addListener').mockImplementation(async (event, listener) => {
       if (event === 'transactionsChanged') {
-        transactionsChangedCb = () => listener({});
+        transactionsChangedCb = () => (listener as (data: unknown) => void)({});
+      } else if (event === 'backPressed') {
+        backPressedCb = () => (listener as (data: unknown) => void)({});
+      } else if (event === 'openPendingEvent') {
+        openPendingEventCb = (data) => (listener as (data: { eventId: string }) => void)(data);
       }
       return { remove: async () => {} };
     });
@@ -87,5 +95,37 @@ describe('FinanceBridgeService', () => {
     transactionsChangedCb?.();
 
     expect(received).toHaveBeenCalledTimes(1);
+  });
+
+  it('emits backPressed$ when native event fires', async () => {
+    const service = TestBed.inject(FinanceBridgeService);
+    const received = vi.fn();
+    service.backPressed$.subscribe(received);
+
+    await service.initialize();
+    backPressedCb?.();
+
+    expect(received).toHaveBeenCalledTimes(1);
+  });
+
+  it('emits openPendingEvent$ when native event fires', async () => {
+    const service = TestBed.inject(FinanceBridgeService);
+    const received = vi.fn();
+    service.openPendingEvent$.subscribe(received);
+
+    await service.initialize();
+    openPendingEventCb?.({ eventId: 'evt-123' });
+
+    expect(received).toHaveBeenCalledWith('evt-123');
+  });
+
+  it('delegates moveAppToBackground to FinanceBridge plugin', async () => {
+    const service = TestBed.inject(FinanceBridgeService);
+    const spy = vi.spyOn(mockBridge, 'moveAppToBackground').mockResolvedValue({ ok: true });
+
+    const res = await service.moveAppToBackground();
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(res).toEqual({ ok: true });
   });
 });

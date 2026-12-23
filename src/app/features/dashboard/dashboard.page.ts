@@ -104,7 +104,12 @@ Chart.register(
       <ion-toolbar>
         <ion-title>Resumen</ion-title>
         <ion-buttons slot="end">
-          <ion-button routerLink="/onboarding" aria-label="Bancos y notificaciones" class="bell-btn">
+          <ion-button
+            routerLink="/onboarding"
+            [queryParams]="{ returnTo: '/tabs/dashboard' }"
+            aria-label="Bancos y notificaciones"
+            class="bell-btn"
+          >
             <ion-icon slot="icon-only" name="notifications-outline"></ion-icon>
             @if (openPendingCount() > 0) {
               <ion-badge color="warning" class="bell-badge tabular-nums" data-testid="pending-bell-badge">
@@ -118,14 +123,32 @@ Chart.register(
 
     <ion-content class="ion-padding">
       <div class="page-wrap">
-        <div class="period-pill">
-          <ion-button fill="clear" class="period-btn" (click)="shiftMonth(-1)" aria-label="Mes anterior">
-            <ion-icon slot="icon-only" name="chevron-back-outline"></ion-icon>
-          </ion-button>
-          <strong class="period-text">{{ periodLabel() }}</strong>
-          <ion-button fill="clear" class="period-btn" (click)="shiftMonth(1)" aria-label="Mes siguiente">
-            <ion-icon slot="icon-only" name="chevron-forward-outline"></ion-icon>
-          </ion-button>
+        <div class="period-row">
+          <div class="period-pill">
+            <ion-button fill="clear" class="period-btn" (click)="shiftMonth(-1)" aria-label="Mes anterior">
+              <ion-icon slot="icon-only" name="chevron-back-outline"></ion-icon>
+            </ion-button>
+            <strong class="period-text">{{ periodLabel() }}</strong>
+            <ion-button
+              fill="clear"
+              class="period-btn"
+              [disabled]="isCurrentMonth()"
+              (click)="shiftMonth(1)"
+              aria-label="Mes siguiente"
+            >
+              <ion-icon slot="icon-only" name="chevron-forward-outline"></ion-icon>
+            </ion-button>
+          </div>
+          @if (!isCurrentMonth()) {
+            <ion-button
+              fill="clear"
+              size="small"
+              class="today-btn"
+              (click)="resetToCurrentMonth()"
+            >
+              Mes actual
+            </ion-button>
+          }
         </div>
 
         @if (summary(); as s) {
@@ -157,11 +180,23 @@ Chart.register(
 
           <!-- Block 1: 2x2 KPI Grid -->
           <div class="kpi-grid">
-            <div class="kpi-tile">
+            <div
+              class="kpi-tile clickable"
+              role="button"
+              tabindex="0"
+              (click)="navigateToTransactions({ type: 'INCOME' })"
+              (keydown.enter)="navigateToTransactions({ type: 'INCOME' })"
+            >
               <span class="kpi-label">Ingresos</span>
               <strong class="kpi-value income tabular-nums">{{ formatCopMinor(s.incomeMinor) }}</strong>
             </div>
-            <div class="kpi-tile">
+            <div
+              class="kpi-tile clickable"
+              role="button"
+              tabindex="0"
+              (click)="navigateToTransactions({ type: 'EXPENSE' })"
+              (keydown.enter)="navigateToTransactions({ type: 'EXPENSE' })"
+            >
               <span class="kpi-label">Gastos netos</span>
               <strong class="kpi-value expense tabular-nums">{{ formatCopMinor(s.expenseMinor) }}</strong>
             </div>
@@ -226,7 +261,7 @@ Chart.register(
                 </div>
                 <ion-list lines="full" class="legend-list">
                   @for (cat of s.expensesByCategory; track cat.categoryId) {
-                    <ion-item>
+                    <ion-item button [detail]="true" (click)="navigateToCategory(cat.categoryId)">
                       <span class="color-dot" [style.background]="cat.color" slot="start"></span>
                       <ion-label>
                         <h3>{{ cat.categoryName }}</h3>
@@ -258,7 +293,7 @@ Chart.register(
               } @else {
                 <ion-list lines="full" class="accounts-mini-list">
                   @for (acc of s.accounts; track acc.id) {
-                    <ion-item>
+                    <ion-item button [detail]="true" (click)="navigateToTransactions({ accountId: acc.id })">
                       <div class="bank-avatar sm" [attr.data-bank]="acc.bankCode" slot="start">
                         {{ bankShortCode(acc.bankCode) }}
                       </div>
@@ -304,7 +339,14 @@ Chart.register(
         padding: 0 4px;
         border-radius: 999px;
       }
+      .period-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
       .period-pill {
+        flex: 1;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -312,7 +354,14 @@ Chart.register(
         border: 1px solid var(--app-border-subtle);
         border-radius: 999px;
         padding: 2px 4px;
-        margin-bottom: 12px;
+      }
+      .today-btn {
+        --padding-start: 8px;
+        --padding-end: 8px;
+        margin: 0;
+        flex-shrink: 0;
+        font-size: 12px;
+        font-weight: 600;
       }
       .period-btn {
         --padding-start: 0;
@@ -393,6 +442,13 @@ Chart.register(
         flex-direction: column;
         gap: 6px;
         min-width: 0;
+      }
+      .kpi-tile.clickable {
+        cursor: pointer;
+        transition: opacity 0.15s ease;
+      }
+      .kpi-tile.clickable:active {
+        opacity: 0.72;
       }
       .kpi-head {
         display: flex;
@@ -519,8 +575,37 @@ export class DashboardPage implements OnInit, AfterViewInit, OnDestroy {
     return Math.round((amountMinor * 100) / totalExpenseMinor);
   }
 
+  isCurrentMonth(): boolean {
+    const current = new Date();
+    return (
+      this.selectedYear() === current.getUTCFullYear() &&
+      this.selectedMonth() === current.getUTCMonth()
+    );
+  }
+
+  async resetToCurrentMonth(): Promise<void> {
+    const current = new Date();
+    this.selectedYear.set(current.getUTCFullYear());
+    this.selectedMonth.set(current.getUTCMonth());
+    await this.loadDashboard();
+  }
+
   navigateToAccounts(): void {
     void this.router.navigate(['/tabs/accounts']);
+  }
+
+  navigateToTransactions(params: { type?: string; accountId?: string; categoryId?: string }): void {
+    void this.router.navigate(['/tabs/transactions'], {
+      queryParams: { ...params, resetFilters: '1' },
+    });
+  }
+
+  navigateToCategory(categoryId: string): void {
+    if (categoryId === 'uncategorized') {
+      this.navigateToTransactions({ type: 'EXPENSE' });
+      return;
+    }
+    this.navigateToTransactions({ categoryId });
   }
 
   async ngOnInit(): Promise<void> {
@@ -540,6 +625,10 @@ export class DashboardPage implements OnInit, AfterViewInit, OnDestroy {
   }
 
   async shiftMonth(delta: number): Promise<void> {
+    const current = new Date();
+    const maxIndex = current.getUTCFullYear() * 12 + current.getUTCMonth();
+    const nextIndex = this.selectedYear() * 12 + this.selectedMonth() + delta;
+    if (delta > 0 && nextIndex > maxIndex) return;
     const d = new Date(Date.UTC(this.selectedYear(), this.selectedMonth() + delta, 1));
     this.selectedYear.set(d.getUTCFullYear());
     this.selectedMonth.set(d.getUTCMonth());

@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, Input, Output, computed, signal } from '@angular/core';
+import { Component, EventEmitter, Input, Output, ViewChild, computed, signal } from '@angular/core';
 import {
   IonButton,
   IonButtons,
@@ -52,14 +52,14 @@ export interface SheetPickerOption {
       [breakpoints]="[0, 0.55, 0.85]"
       [initialBreakpoint]="0.55"
       handleBehavior="cycle"
-      (didDismiss)="dismissed.emit()"
+      (didDismiss)="onDidDismiss()"
     >
       <ng-template>
         <ion-header>
           <ion-toolbar>
             <ion-title>{{ title }}</ion-title>
             <ion-buttons slot="end">
-              <ion-button fill="clear" (click)="dismissed.emit()" aria-label="Cerrar">
+              <ion-button fill="clear" (click)="closeModal()" aria-label="Cerrar">
                 <ion-icon slot="icon-only" name="close-outline"></ion-icon>
               </ion-button>
             </ion-buttons>
@@ -144,6 +144,8 @@ export interface SheetPickerOption {
   ],
 })
 export class SheetPickerModalComponent {
+  @ViewChild(IonModal) private modal?: IonModal;
+
   @Input() isOpen = false;
   @Input() title = 'Seleccionar';
   @Input() selectedValue = '';
@@ -173,10 +175,27 @@ export class SheetPickerModalComponent {
     addIcons({ closeOutline, checkmarkOutline });
   }
 
+  closeModal(): void {
+    if (this.modal) {
+      void this.modal.dismiss(undefined, 'cancel');
+    } else {
+      this.onDidDismiss();
+    }
+  }
+
+  onDidDismiss(): void {
+    this.searchQuery.set('');
+    this.dismissed.emit();
+  }
+
   onSelect(opt: SheetPickerOption): void {
     if (opt.disabled) return;
     this.searchQuery.set('');
     this.selected.emit(opt.value);
-    this.dismissed.emit();
+    if (this.modal) {
+      void this.modal.dismiss(opt.value, 'select');
+    } else {
+      this.dismissed.emit();
+    }
   }
 }

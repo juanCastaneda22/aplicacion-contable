@@ -1,27 +1,43 @@
 import { TestBed } from '@angular/core/testing';
-import { AlertController } from '@ionic/angular/standalone';
+import { provideRouter } from '@angular/router';
+import { AlertController, ToastController } from '@ionic/angular/standalone';
 import { FinanceBridgeWeb } from '../../core/plugins/finance-bridge.plugin';
 import { FINANCE_BRIDGE_TOKEN } from '../../core/services/finance-bridge.service';
 import { AccountsPage } from './accounts.page';
 
 describe('AccountsPage', () => {
   let webBridge: FinanceBridgeWeb;
-  let lastAlertButtons: Array<{ text: string; handler?: () => void }> = [];
+  let lastAlertButtons: Array<{ text: string; role?: string; handler?: () => void }> = [];
+  let nextAlertDismissRole: string | undefined;
+  let toastMessages: string[] = [];
 
   beforeEach(async () => {
     webBridge = new FinanceBridgeWeb();
     lastAlertButtons = [];
+    nextAlertDismissRole = undefined;
+    toastMessages = [];
     const mockAlertCtrl = {
-      create: async (opts: { buttons: Array<{ text: string; handler?: () => void }> }) => {
+      create: async (opts: { buttons: Array<{ text: string; role?: string; handler?: () => void }> }) => {
         lastAlertButtons = opts.buttons;
+        return {
+          present: async () => {},
+          onDidDismiss: async () => ({ role: nextAlertDismissRole }),
+        };
+      },
+    };
+    const mockToastCtrl = {
+      create: async (opts: { message: string }) => {
+        toastMessages.push(opts.message);
         return { present: async () => {} };
       },
     };
     await TestBed.configureTestingModule({
       imports: [AccountsPage],
       providers: [
+        provideRouter([]),
         { provide: FINANCE_BRIDGE_TOKEN, useValue: webBridge },
         { provide: AlertController, useValue: mockAlertCtrl },
+        { provide: ToastController, useValue: mockToastCtrl },
       ],
     }).compileComponents();
   });
@@ -54,5 +70,35 @@ describe('AccountsPage', () => {
     await component.onToggleArchived(true);
     expect(component.accounts()).toHaveLength(1);
     expect(component.accounts()[0].archived).toBe(true);
+    expect(toastMessages).toContain('Cuenta creada');
+    expect(toastMessages).toContain('Cuenta archivada');
+  });
+
+  it('guards unsaved changes and detects archived-only accounts', async () => {
+    const fixture = TestBed.createComponent(AccountsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+
+    component.openCreate();
+    expect(await component.canDismissModal()).toBe(true);
+
+    component.formName = 'Sin guardar';
+    expect(component.isFormDirty()).toBe(true);
+    nextAlertDismissRole = 'cancel';
+    expect(await component.canDismissModal()).toBe(false);
+    nextAlertDismissRole = 'destructive';
+    expect(await component.canDismissModal()).toBe(true);
+
+    const acc = await webBridge.createAccount({
+      bankCode: 'NEQUI',
+      name: 'Archivada',
+      type: 'DEPOSIT',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    await webBridge.archiveAccount({ id: acc.id, archived: true });
+    await component.loadAccounts();
+    expect(component.accounts()).toHaveLength(0);
+    expect(component.hasArchivedAccounts()).toBe(true);
   });
 });

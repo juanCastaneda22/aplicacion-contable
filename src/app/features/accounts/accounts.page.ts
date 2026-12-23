@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Router } from '@angular/router';
 import {
   ActionSheetController,
   AlertController,
@@ -19,14 +20,17 @@ import {
   IonTitle,
   IonToggle,
   IonToolbar,
+  ToastController,
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
 import {
   addOutline,
   archiveOutline,
+  checkmarkDoneOutline,
   closeOutline,
   createOutline,
   ellipsisVerticalOutline,
+  listOutline,
   refreshOutline,
   walletOutline,
 } from 'ionicons/icons';
@@ -107,13 +111,23 @@ import {
 
         @if (accounts().length === 0) {
           <div class="grouped-card">
-            <app-empty-state
-              icon="wallet-outline"
-              title="Aún no tienes cuentas"
-              description="Registra tus cuentas bancarias para llevar tus saldos y movimientos."
-              actionLabel="Crear primera cuenta"
-              (actionClick)="openCreate()"
-            ></app-empty-state>
+            @if (!showArchived() && hasArchivedAccounts()) {
+              <app-empty-state
+                icon="archive-outline"
+                title="Solo tienes cuentas archivadas"
+                description="Activa «Mostrar archivadas» para consultarlas o restaurarlas."
+                actionLabel="Mostrar archivadas"
+                (actionClick)="onToggleArchived(true)"
+              ></app-empty-state>
+            } @else {
+              <app-empty-state
+                icon="wallet-outline"
+                title="Aún no tienes cuentas"
+                description="Registra tus cuentas bancarias para llevar tus saldos y movimientos."
+                actionLabel="Crear primera cuenta"
+                (actionClick)="openCreate()"
+              ></app-empty-state>
+            }
           </div>
         } @else {
           <div class="grouped-card">
@@ -160,13 +174,13 @@ import {
         }
       </div>
 
-      <ion-modal [isOpen]="modalOpen()" (didDismiss)="modalOpen.set(false)">
+      <ion-modal [isOpen]="modalOpen()" [canDismiss]="canDismissModal" (didDismiss)="modalOpen.set(false)">
         <ng-template>
           <ion-header>
             <ion-toolbar>
               <ion-title>{{ editingId() ? 'Editar cuenta' : 'Nueva cuenta' }}</ion-title>
               <ion-buttons slot="end">
-                <ion-button fill="clear" (click)="modalOpen.set(false)" aria-label="Cerrar">
+                <ion-button fill="clear" (click)="requestCloseModal()" aria-label="Cerrar">
                   <ion-icon slot="icon-only" name="close-outline"></ion-icon>
                 </ion-button>
               </ion-buttons>
@@ -224,8 +238,8 @@ import {
             @if (formError()) {
               <p class="error-text">{{ formError() }}</p>
             }
-            <ion-button expand="block" class="ion-margin-top" (click)="saveAccount()">
-              Guardar cuenta
+            <ion-button expand="block" class="ion-margin-top" [disabled]="saving()" (click)="saveAccount()">
+              {{ saving() ? 'Guardando...' : 'Guardar cuenta' }}
             </ion-button>
           </ion-content>
         </ng-template>
@@ -316,13 +330,18 @@ import {
 })
 export class AccountsPage implements OnInit, OnDestroy {
   private readonly bridge = inject(FinanceBridgeService);
+  private readonly router = inject(Router);
   private readonly alertCtrl = inject(AlertController);
   private readonly actionSheetCtrl = inject(ActionSheetController);
+  private readonly toastCtrl = inject(ToastController);
   private sub?: Subscription;
+  private initialFormSnapshot = '';
 
   readonly accounts = signal<Account[]>([]);
   readonly showArchived = signal(false);
+  readonly hasArchivedAccounts = signal(false);
   readonly modalOpen = signal(false);
+  readonly saving = signal(false);
   readonly editingId = signal<string | null>(null);
   readonly formError = signal<string | null>(null);
   readonly bankPickerOpen = signal(false);
@@ -362,6 +381,8 @@ export class AccountsPage implements OnInit, OnDestroy {
       ellipsisVerticalOutline,
       closeOutline,
       walletOutline,
+      listOutline,
+      checkmarkDoneOutline,
     });
   }
 
@@ -376,7 +397,14 @@ export class AccountsPage implements OnInit, OnDestroy {
   }
 
   async loadAccounts(): Promise<void> {
-    this.accounts.set(await this.bridge.getAccounts(this.showArchived()));
+    const list = await this.bridge.getAccounts(this.showArchived());
+    this.accounts.set(list);
+    if (!this.showArchived() && list.length === 0) {
+      const all = await this.bridge.getAccounts(true);
+      this.hasArchivedAccounts.set(all.some((a) => a.archived));
+    } else {
+      this.hasArchivedAccounts.set(false);
+    }
   }
 
   async onToggleArchived(checked: boolean): Promise<void> {
@@ -401,20 +429,43 @@ export class AccountsPage implements OnInit, OnDestroy {
       header: acc.name,
       buttons: [
         {
+          text: 'Ver movimientos',
+          icon: 'list-outline',
+          role: 'movements',
+        },
+        {
+          text: 'Conciliar cuenta',
+          icon: 'checkmark-done-outline',
+          role: 'reconcile',
+        },
+        {
           text: 'Editar cuenta',
           icon: 'create-outline',
-          handler: () => this.openEdit(acc),
+          role: 'edit',
         },
         {
           text: acc.archived ? 'Restaurar cuenta' : 'Archivar cuenta',
           icon: acc.archived ? 'refresh-outline' : 'archive-outline',
-          role: acc.archived ? undefined : 'destructive',
-          handler: () => void this.onToggleArchive(acc),
+          role: acc.archived ? 'restore' : 'archive',
         },
         { text: 'Cancelar', role: 'cancel' },
       ],
     });
     await sheet.present();
+    const { role } = await sheet.onDidDismiss();
+    if (role === 'movements') {
+      void this.router.navigate(['/tabs/transactions'], {
+        queryParams: { accountId: acc.id, resetFilters: '1' },
+      });
+    } else if (role === 'reconcile') {
+      void this.router.navigate(['/reconciliation'], {
+        queryParams: { accountId: acc.id, returnTo: '/tabs/accounts' },
+      });
+    } else if (role === 'edit') {
+      this.openEdit(acc);
+    } else if (role === 'archive' || role === 'restore') {
+      await this.onToggleArchive(acc);
+    }
   }
 
   openCreate(): void {
@@ -425,6 +476,7 @@ export class AccountsPage implements OnInit, OnDestroy {
     this.formInitialBalance = '0';
     this.formCutoffDate = toDateInputValue(Date.now());
     this.formError.set(null);
+    this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
   }
 
@@ -436,11 +488,39 @@ export class AccountsPage implements OnInit, OnDestroy {
     this.formInitialBalance = formatCopInputMask(String(acc.initialBalanceMinor / 100).replace('.', ','));
     this.formCutoffDate = toDateInputValue(acc.cutoffDate);
     this.formError.set(null);
+    this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
   }
 
+  isFormDirty(): boolean {
+    return this.formSnapshot() !== this.initialFormSnapshot;
+  }
+
+  readonly canDismissModal = async (_data?: unknown, role?: string): Promise<boolean> => {
+    if (role === 'saved' || !this.isFormDirty()) return true;
+    const alert = await this.alertCtrl.create({
+      header: '¿Descartar cambios?',
+      message: 'Tienes cambios sin guardar en esta cuenta.',
+      buttons: [
+        { text: 'Seguir editando', role: 'cancel' },
+        { text: 'Descartar', role: 'destructive' },
+      ],
+    });
+    await alert.present();
+    const res = await alert.onDidDismiss();
+    return res.role === 'destructive';
+  };
+
+  async requestCloseModal(): Promise<void> {
+    if (await this.canDismissModal()) {
+      this.modalOpen.set(false);
+    }
+  }
+
   async saveAccount(): Promise<void> {
+    if (this.saving()) return;
     try {
+      this.saving.set(true);
       this.formError.set(null);
       if (!this.formName.trim()) {
         throw new Error('Ingresa un nombre para la cuenta');
@@ -470,10 +550,14 @@ export class AccountsPage implements OnInit, OnDestroy {
           cutoffDate,
         });
       }
+      this.initialFormSnapshot = this.formSnapshot();
       this.modalOpen.set(false);
       await this.loadAccounts();
+      await this.showToast(id ? 'Cuenta actualizada' : 'Cuenta creada');
     } catch (err) {
       this.formError.set(err instanceof Error ? err.message : 'Error guardando la cuenta');
+    } finally {
+      this.saving.set(false);
     }
   }
 
@@ -500,7 +584,28 @@ export class AccountsPage implements OnInit, OnDestroy {
   }
 
   private async performToggleArchive(acc: Account): Promise<void> {
-    await this.bridge.archiveAccount(acc.id, !acc.archived);
+    const nextArchived = !acc.archived;
+    await this.bridge.archiveAccount(acc.id, nextArchived);
     await this.loadAccounts();
+    await this.showToast(nextArchived ? 'Cuenta archivada' : 'Cuenta restaurada');
+  }
+
+  private formSnapshot(): string {
+    return JSON.stringify({
+      bank: this.formBank,
+      type: this.formType,
+      name: this.formName,
+      initialBalance: this.formInitialBalance,
+      cutoffDate: this.formCutoffDate,
+    });
+  }
+
+  private async showToast(message: string): Promise<void> {
+    const toast = await this.toastCtrl.create({
+      message,
+      duration: 2400,
+      color: 'success',
+    });
+    await toast.present();
   }
 }
