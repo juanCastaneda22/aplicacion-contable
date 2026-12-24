@@ -3,6 +3,7 @@ import {
   Account,
   BankCode,
   CajaSocialSmsConfig,
+  CaptureHealthStatus,
   Category,
   CategoryExpenseBreakdown,
   CategoryType,
@@ -13,6 +14,8 @@ import {
   CreateTransaction,
   DashboardFilters,
   DashboardSummary,
+  ExportBackupResult,
+  ImportBackupResult,
   ImportHistoryRecord,
   IntegrationStatus,
   MonthlyComparisonPoint,
@@ -22,6 +25,7 @@ import {
   ReconciliationRecord,
   ResolvePendingNotificationInput,
   ResolvePendingNotificationResult,
+  SampleCaptureStatus,
   StatementImportInput,
   StatementImportPreview,
   SuggestedTransfer,
@@ -31,11 +35,19 @@ import {
   UpdateCategory,
   UpdateTransaction,
 } from '../models/finance.models';
+import { bogotaDateParts } from '../../shared/utils/format.utils';
 
 export interface FinanceBridgePlugin {
   getNotificationAccessStatus(): Promise<NotificationAccessStatus>;
   openNotificationSettings(): Promise<void>;
   requestPostNotificationsPermission(): Promise<{ granted: boolean }>;
+  getCaptureHealth(): Promise<CaptureHealthStatus>;
+  openBatteryOptimizationSettings(): Promise<void>;
+  getSampleCaptureStatus(): Promise<SampleCaptureStatus>;
+  setSampleCaptureEnabled(options: { enabled: boolean }): Promise<SampleCaptureStatus>;
+  clearSampleCapture(): Promise<{ ok: boolean }>;
+  exportEncryptedBackup(options: { passphrase: string }): Promise<ExportBackupResult>;
+  importEncryptedBackup(options: { passphrase: string }): Promise<ImportBackupResult>;
   getIntegrationStatus(): Promise<IntegrationStatus>;
   setEnabledBanks(options: { banks: BankCode[] }): Promise<IntegrationStatus>;
   getPendingNotificationEvents(): Promise<{ events: PendingNotificationEvent[] }>;
@@ -158,6 +170,8 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
     formatValidated: false,
   };
 
+  private sampleCaptureEnabled = false;
+
   async getNotificationAccessStatus(): Promise<NotificationAccessStatus> {
     return { granted: false, connected: false, postNotificationsGranted: false, isSimulated: true };
   }
@@ -166,6 +180,46 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
 
   async requestPostNotificationsPermission(): Promise<{ granted: boolean }> {
     return { granted: false };
+  }
+
+  async getCaptureHealth(): Promise<CaptureHealthStatus> {
+    return {
+      granted: false,
+      connected: false,
+      postNotificationsGranted: false,
+      ignoringBatteryOptimizations: true,
+      manufacturer: 'Web',
+      lastNotificationAtUtcMillis: null,
+      daysSinceLastNotification: null,
+      status: 'DISCONNECTED',
+      batteryGuideTitle: 'Android general',
+      batteryGuideSteps:
+        'Ajustes → Aplicaciones → Personal Finance → Batería → Sin restricciones para evitar que Android detenga la captura.',
+      isSimulated: true,
+    };
+  }
+
+  async openBatteryOptimizationSettings(): Promise<void> {}
+
+  async getSampleCaptureStatus(): Promise<SampleCaptureStatus> {
+    return { enabled: this.sampleCaptureEnabled, samples: [] };
+  }
+
+  async setSampleCaptureEnabled(options: { enabled: boolean }): Promise<SampleCaptureStatus> {
+    this.sampleCaptureEnabled = options.enabled;
+    return { enabled: this.sampleCaptureEnabled, samples: [] };
+  }
+
+  async clearSampleCapture(): Promise<{ ok: boolean }> {
+    return { ok: true };
+  }
+
+  async exportEncryptedBackup(): Promise<ExportBackupResult> {
+    throw new Error('El respaldo cifrado con selector seguro de archivos está disponible en la app Android.');
+  }
+
+  async importEncryptedBackup(): Promise<ImportBackupResult> {
+    throw new Error('La restauración cifrada con selector seguro de archivos está disponible en la app Android.');
   }
 
   async getPendingNotificationEvents(): Promise<{ events: PendingNotificationEvent[] }> {
@@ -567,15 +621,16 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
       .sort((a, b) => b.amountMinor - a.amountMinor);
 
     const monthlyComparison: MonthlyComparisonPoint[] = [];
-    const anchor = new Date(filters.toUtcMillis ?? Date.now());
+    const anchorParts = bogotaDateParts(filters.toUtcMillis ?? Date.now());
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() - i, 1));
-      const monthKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      const d = new Date(Date.UTC(anchorParts.year, anchorParts.month - i, 15, 17, 0, 0));
+      const p = bogotaDateParts(d.getTime());
+      const monthKey = `${p.year}-${String(p.month + 1).padStart(2, '0')}`;
       const label = d.toLocaleString('es-CO', { month: 'short', timeZone: 'America/Bogota' });
       const mTxs = this.transactions.filter((t) => {
         if (t.status !== 'CONFIRMED') return false;
-        const td = new Date(t.transactionAt);
-        return `${td.getUTCFullYear()}-${String(td.getUTCMonth() + 1).padStart(2, '0')}` === monthKey;
+        const tp = bogotaDateParts(t.transactionAt);
+        return `${tp.year}-${String(tp.month + 1).padStart(2, '0')}` === monthKey;
       });
       const inc = mTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amountMinor, 0);
       const exp = Math.max(

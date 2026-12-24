@@ -12,6 +12,11 @@ export const routes: Routes = [
       import('./features/onboarding/onboarding.page').then((m) => m.OnboardingPage),
   },
   {
+    path: 'pending',
+    loadComponent: () =>
+      import('./features/pending/pending.page').then((m) => m.PendingPage),
+  },
+  {
     path: 'transfers',
     loadComponent: () =>
       import('./features/transfers/transfers.page').then((m) => m.TransfersPage),

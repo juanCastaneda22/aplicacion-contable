@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
+import { BehaviorSubject } from 'rxjs';
 import { vi } from 'vitest';
 import { FinanceBridgeWeb } from '../../core/plugins/finance-bridge.plugin';
 import { FINANCE_BRIDGE_TOKEN } from '../../core/services/finance-bridge.service';
@@ -22,7 +23,7 @@ describe('OnboardingPage', () => {
     }).compileComponents();
   });
 
-  it('renders required banks, privacy copy, and pending validation status', async () => {
+  it('renders required banks, privacy copy, capture health, and pending validation status', async () => {
     const fixture = TestBed.createComponent(OnboardingPage);
     fixture.detectChanges();
     await fixture.whenStable();
@@ -36,6 +37,8 @@ describe('OnboardingPage', () => {
     expect(text).toContain('Pendiente de validación de formato');
     expect(text).toContain('Simulación web');
     expect(text).toContain('Falta validar el formato');
+    expect(text).toContain('Última notificación recibida');
+    expect(text).toContain('Modo captura de muestras (local)');
     expect(text).toContain(
       'Tus datos permanecen en tu dispositivo. No solicitamos credenciales bancarias.',
     );
@@ -51,7 +54,6 @@ describe('OnboardingPage', () => {
     const component = fixture.componentInstance;
     const nequi = component.banks().find((b) => b.code === 'NEQUI')!;
     await component.onCheckboxChange(nequi, false);
-    // Calling again with same state should be a no-op
     const updatedNequi = component.banks().find((b) => b.code === 'NEQUI')!;
     await component.onCheckboxChange(updatedNequi, false);
 
@@ -59,34 +61,87 @@ describe('OnboardingPage', () => {
     expect(component.banks().find((b) => b.code === 'NEQUI')?.enabled).toBe(false);
   });
 
-  it('shows go-dashboard primary CTA when notification access is granted', async () => {
+  it('shows stale warning and OEM battery guide when capture has no events for 7+ days', async () => {
+    vi.spyOn(mockBridge, 'getCaptureHealth').mockResolvedValue({
+      granted: true,
+      connected: true,
+      postNotificationsGranted: true,
+      ignoringBatteryOptimizations: false,
+      manufacturer: 'Samsung',
+      lastNotificationAtUtcMillis: Date.now() - 10 * 86_400_000,
+      daysSinceLastNotification: 10,
+      status: 'STALE',
+      batteryGuideTitle: 'Samsung (One UI)',
+      batteryGuideSteps: 'Ajustes → Aplicaciones → Personal Finance → Batería → Sin restricciones.',
+      isSimulated: false,
+    });
     vi.spyOn(mockBridge, 'getNotificationAccessStatus').mockResolvedValue({
       granted: true,
       connected: true,
+      postNotificationsGranted: true,
       isSimulated: false,
     });
     vi.spyOn(mockBridge, 'getIntegrationStatus').mockResolvedValue({
       isSimulated: false,
-      banks: [
-        {
-          code: 'NEQUI',
-          name: 'Nequi',
-          enabled: true,
-          packageVerified: true,
-          packageInstalled: true,
-          rulesValidated: false,
-          validationStatus: 'PENDING_SAMPLES',
-        },
-      ],
+      banks: [],
     });
+
     const fixture = TestBed.createComponent(OnboardingPage);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).toContain('Ir al resumen');
-    expect(text).toContain('Sugerencias asistidas · Formatos por validar');
+    expect(text).toContain('Han pasado 10 días sin recibir notificaciones bancarias');
+    expect(text).toContain('Samsung (One UI)');
+    expect(text).toContain('Configurar batería');
+  });
+
+  it('forwards legacy pendingEventId query param to /pending', async () => {
+    const queryParams$ = new BehaviorSubject(
+      convertToParamMap({ returnTo: '/tabs/settings', pendingEventId: 'ev-legacy' }),
+    );
+    TestBed.overrideProvider(ActivatedRoute, {
+      useValue: { queryParamMap: queryParams$.asObservable() },
+    });
+    const router = TestBed.inject(Router);
+    const navSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+
+    const fixture = TestBed.createComponent(OnboardingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(navSpy).toHaveBeenCalledWith(['/pending'], {
+      queryParams: { pendingEventId: 'ev-legacy', returnTo: '/tabs/settings' },
+      replaceUrl: true,
+    });
+  });
+
+  it('toggles local sample capture session cleanly', async () => {
+    const fixture = TestBed.createComponent(OnboardingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const comp = fixture.componentInstance;
+    expect(comp.sampleCaptureEnabled()).toBe(false);
+    await comp.onSampleCaptureToggle(true);
+    expect(comp.sampleCaptureEnabled()).toBe(true);
+    await comp.onSampleCaptureToggle(false);
+    expect(comp.sampleCaptureEnabled()).toBe(false);
+  });
+
+  it('opens native notification settings when button is clicked', async () => {
+    const fixture = TestBed.createComponent(OnboardingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const btn = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="enable-notifications-btn"]',
+    ) as HTMLElement;
+    btn.click();
+
+    expect(openSettingsSpy).toHaveBeenCalledTimes(1);
   });
 
   it('requests POST_NOTIFICATIONS permission when missing on Android', async () => {
@@ -116,255 +171,5 @@ describe('OnboardingPage', () => {
     btn.click();
 
     expect(reqSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('submits selected categoryId when resolving a pending notification event', async () => {
-    const pendingEv = {
-      id: 'ev-1',
-      bankCode: 'NEQUI' as const,
-      bankName: 'Nequi',
-      packageName: 'com.nequi.MobileApp',
-      sourceIdentifier: 'k-1',
-      detectedDirection: 'DEBIT' as const,
-      detectedType: 'EXPENSE' as const,
-      detectedAmountMinor: null,
-      suggestedAccountId: 'acc-1',
-      suggestedCategoryId: null,
-      productHint: null,
-      redactedSummary: 'Enviaste dinero',
-      reference: null,
-      reason: 'MISSING_AMOUNT',
-      status: 'PENDING' as const,
-      resolvedTransactionId: null,
-      notificationId: 10001,
-      postedAtUtcMillis: Date.now(),
-      missingFields: ['AMOUNT' as const],
-    };
-    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [pendingEv] });
-    const resolveSpy = vi.spyOn(mockBridge, 'resolvePendingNotificationEvent').mockResolvedValue({
-      status: 'RESOLVED',
-      transactionId: 'tx-1',
-      event: { ...pendingEv, status: 'RESOLVED' },
-    });
-
-    const fixture = TestBed.createComponent(OnboardingPage);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const comp = fixture.componentInstance;
-    comp.openCompleteModal(pendingEv);
-    comp.completeAmount = '50000';
-    comp.completeCategoryId = 'exp-alimentacion';
-    await comp.submitCompleteEvent();
-
-    expect(resolveSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'ev-1',
-        amountMinor: 5_000_000,
-        categoryId: 'exp-alimentacion',
-      }),
-    );
-  });
-
-  it('pre-fills and submits edited inflow fields including description, account, type and category', async () => {
-    const inflowEv = {
-      id: 'ev-in-1',
-      bankCode: 'NEQUI' as const,
-      bankName: 'Nequi',
-      packageName: 'com.nequi.MobileApp',
-      sourceIdentifier: 'k-in-1',
-      detectedDirection: 'CREDIT' as const,
-      detectedType: 'INCOME' as const,
-      detectedAmountMinor: 15_000_000,
-      suggestedAccountId: 'acc-nequi',
-      suggestedCategoryId: 'inc-otros',
-      productHint: null,
-      redactedSummary: 'Ingreso de Juan Pérez',
-      senderName: 'Juan Pérez',
-      isPossibleSelfTransfer: false,
-      reference: 'ABC123',
-      reason: 'CONFIRMATION_REQUIRED',
-      status: 'PENDING' as const,
-      resolvedTransactionId: null,
-      notificationId: 10002,
-      postedAtUtcMillis: Date.now(),
-      missingFields: [] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
-    };
-    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [inflowEv] });
-    const resolveSpy = vi.spyOn(mockBridge, 'resolvePendingNotificationEvent').mockResolvedValue({
-      status: 'RESOLVED',
-      transactionId: 'tx-in-1',
-      event: { ...inflowEv, status: 'RESOLVED' },
-    });
-
-    const fixture = TestBed.createComponent(OnboardingPage);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const comp = fixture.componentInstance;
-    comp.openCompleteModal(inflowEv);
-    expect(comp.completeAmount).toBe('150.000');
-    expect(comp.completeDescription).toBe('Ingreso de Juan Pérez');
-    expect(comp.completeAccountId).toBe('acc-nequi');
-    expect(comp.completeType).toBe('INCOME');
-
-    comp.completeType = 'TRANSFER';
-    comp.onCompleteTypeChange();
-    comp.completeDescription = 'Traspaso desde mi otra cuenta';
-    comp.completeCategoryId = 'inc-adicionales';
-    await comp.submitCompleteEvent();
-
-    expect(resolveSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'ev-in-1',
-        amountMinor: 15_000_000,
-        description: 'Traspaso desde mi otra cuenta',
-        type: 'TRANSFER',
-        direction: 'CREDIT',
-        accountId: 'acc-nequi',
-        categoryId: 'inc-adicionales',
-      }),
-    );
-  });
-
-  it('opens native notification settings when button is clicked', async () => {
-    const fixture = TestBed.createComponent(OnboardingPage);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const btn = (fixture.nativeElement as HTMLElement).querySelector(
-      '[data-testid="enable-notifications-btn"]',
-    ) as HTMLElement;
-    btn.click();
-
-    expect(openSettingsSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('uses returnTo query param for exit label and does not auto-redirect when missing accounts remain', async () => {
-    const { ActivatedRoute, Router, convertToParamMap } = await import('@angular/router');
-    const { NavController } = await import('@ionic/angular/standalone');
-    const { BehaviorSubject } = await import('rxjs');
-
-    const queryParams$ = new BehaviorSubject(
-      convertToParamMap({ returnTo: '/tabs/settings', pendingEventId: 'ev-origin' }),
-    );
-    const pendingEv = {
-      id: 'ev-origin',
-      bankCode: 'NEQUI' as const,
-      bankName: 'Nequi',
-      packageName: 'com.nequi.MobileApp',
-      sourceIdentifier: 'k-origin',
-      detectedDirection: 'DEBIT' as const,
-      detectedType: 'EXPENSE' as const,
-      detectedAmountMinor: 2_500_000,
-      suggestedAccountId: 'acc-nequi',
-      suggestedCategoryId: null,
-      productHint: null,
-      redactedSummary: 'Pago café',
-      reference: null,
-      reason: 'CONFIRMATION_REQUIRED',
-      status: 'PENDING' as const,
-      resolvedTransactionId: null,
-      notificationId: 10099,
-      postedAtUtcMillis: Date.now(),
-      missingFields: [] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
-    };
-
-    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [pendingEv] });
-    vi.spyOn(mockBridge, 'getAccounts').mockResolvedValue({ accounts: [] });
-
-    TestBed.overrideProvider(ActivatedRoute, {
-      useValue: { queryParamMap: queryParams$.asObservable() },
-    });
-    const navCtrl = TestBed.inject(NavController);
-    const navBackSpy = vi.spyOn(navCtrl, 'navigateBack').mockResolvedValue(true);
-    const router = TestBed.inject(Router);
-    const stripSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
-
-    const fixture = TestBed.createComponent(OnboardingPage);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const comp = fixture.componentInstance;
-    expect(comp.returnTo()).toBe('/tabs/settings');
-    expect(comp.exitButtonLabel()).toBe('Volver a Más');
-    expect(comp.completingEvent()?.id).toBe('ev-origin');
-    expect(stripSpy).toHaveBeenCalledWith(
-      [],
-      expect.objectContaining({
-        queryParams: { pendingEventId: null },
-        queryParamsHandling: 'merge',
-        replaceUrl: true,
-      }),
-    );
-
-    // Since no active account exists for Nequi, review modal exposes missing account warning
-    expect(comp.accountsForCompletingBank()).toHaveLength(0);
-
-    // Resolving event while missingAccountsBanks().length > 0 must NOT auto-redirect
-    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [] });
-    vi.spyOn(mockBridge, 'resolvePendingNotificationEvent').mockResolvedValue({
-      status: 'RESOLVED',
-      transactionId: 'tx-origin',
-      event: { ...pendingEv, status: 'RESOLVED' },
-    });
-    comp.completeAccountId = 'acc-nequi';
-    await comp.submitCompleteEvent();
-    expect(navBackSpy).not.toHaveBeenCalled();
-
-    comp.onNavigateExit();
-    expect(navBackSpy).toHaveBeenCalledWith('/tabs/settings');
-  });
-
-  it('tracks dirty state in review modal and prompts before discarding edits', async () => {
-    const { AlertController } = await import('@ionic/angular/standalone');
-    const pendingEv = {
-      id: 'ev-dirty',
-      bankCode: 'NEQUI' as const,
-      bankName: 'Nequi',
-      packageName: 'com.nequi.MobileApp',
-      sourceIdentifier: 'k-dirty',
-      detectedDirection: 'DEBIT' as const,
-      detectedType: 'EXPENSE' as const,
-      detectedAmountMinor: 1_000_000,
-      suggestedAccountId: 'acc-1',
-      suggestedCategoryId: null,
-      productHint: null,
-      redactedSummary: 'Compra tienda',
-      reference: null,
-      reason: 'CONFIRMATION_REQUIRED',
-      status: 'PENDING' as const,
-      resolvedTransactionId: null,
-      notificationId: 10100,
-      postedAtUtcMillis: Date.now(),
-      missingFields: [] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
-    };
-
-    const alertCtrl = TestBed.inject(AlertController);
-    const createAlertSpy = vi.spyOn(alertCtrl, 'create').mockResolvedValue({
-      present: vi.fn().mockResolvedValue(undefined),
-    } as unknown as HTMLIonAlertElement);
-
-    const fixture = TestBed.createComponent(OnboardingPage);
-    fixture.detectChanges();
-    await fixture.whenStable();
-
-    const comp = fixture.componentInstance;
-    comp.openCompleteModal(pendingEv);
-    expect(comp.isReviewDirty()).toBe(false);
-
-    comp.completeAmount = '25000';
-    expect(comp.isReviewDirty()).toBe(true);
-
-    // Calling canDismiss should open confirmation alert when dirty
-    void comp.reviewCanDismiss();
-    await fixture.whenStable();
-    expect(createAlertSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ header: 'Descartar cambios' }),
-    );
   });
 });

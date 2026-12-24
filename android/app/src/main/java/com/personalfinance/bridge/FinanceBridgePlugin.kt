@@ -1,14 +1,20 @@
 package com.personalfinance.bridge
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
+import androidx.activity.result.ActivityResult
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
@@ -23,7 +29,9 @@ import com.personalfinance.notifications.AssistedNotificationManager
 import com.personalfinance.notifications.AuthorizedBankRegistry
 import com.personalfinance.notifications.BankCode
 import com.personalfinance.notifications.BankNotificationListenerService
+import com.personalfinance.notifications.CaptureHealthEvaluator
 import com.personalfinance.notifications.NotificationDiagnosticsStore
+import com.personalfinance.notifications.SampleCaptureSession
 import com.personalfinance.repositories.AccountRecord
 import com.personalfinance.repositories.AccountType
 import com.personalfinance.repositories.AutomationRepository
@@ -45,7 +53,12 @@ import com.personalfinance.repositories.TransactionType
 import com.personalfinance.repositories.UpdateAccountInput
 import com.personalfinance.repositories.UpdateCategoryInput
 import com.personalfinance.repositories.UpdateTransactionInput
+import com.personalfinance.security.BackupDatabaseCodec
+import com.personalfinance.security.EncryptedBackupCrypto
+import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
@@ -267,6 +280,241 @@ class FinanceBridgePlugin : Plugin() {
         context.startActivity(intent)
         call.resolve()
     }
+
+    @PluginMethod
+    fun getCaptureHealth(call: PluginCall) {
+        val granted = BankNotificationListenerService.isNotificationAccessGranted(context)
+        if (granted && !BankNotificationListenerService.isConnected()) {
+            BankNotificationListenerService.requestRebindIfNeeded(context)
+        }
+        val connected = granted && BankNotificationListenerService.isConnected()
+        val postGranted = AssistedNotificationManager.hasPostNotificationsPermission(context)
+        val pm = context.getSystemService(PowerManager::class.java)
+        val ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+        val enabledBanks = AuthorizedBankRegistry.loadEnabledBanks(context)
+        val lastAt = diagnostics.readLastAnyEventAtUtcMillis()
+        val manufacturer = Build.MANUFACTURER.orEmpty()
+        val report = CaptureHealthEvaluator.evaluate(
+            granted = granted,
+            connected = connected,
+            postNotificationsGranted = postGranted,
+            ignoringBatteryOptimizations = ignoringBattery,
+            hasEnabledBanks = enabledBanks.isNotEmpty(),
+            lastNotificationAtUtcMillis = lastAt,
+            nowUtcMillis = System.currentTimeMillis(),
+            manufacturer = manufacturer,
+        )
+        call.resolve(
+            JSObject()
+                .put("granted", granted)
+                .put("connected", connected)
+                .put("postNotificationsGranted", postGranted)
+                .put("ignoringBatteryOptimizations", ignoringBattery)
+                .put("manufacturer", manufacturer)
+                .put("lastNotificationAtUtcMillis", lastAt)
+                .put("daysSinceLastNotification", report.daysSinceLastNotification)
+                .put("status", report.status)
+                .put("batteryGuideTitle", report.batteryGuideTitle)
+                .put("batteryGuideSteps", report.batteryGuideSteps)
+                .put("isSimulated", false),
+        )
+    }
+
+    @PluginMethod
+    fun openBatteryOptimizationSettings(call: PluginCall) {
+        runCatching {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun getSampleCaptureStatus(call: PluginCall) {
+        call.resolve(buildSampleCaptureStatus())
+    }
+
+    @PluginMethod
+    fun setSampleCaptureEnabled(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", false) ?: false
+        SampleCaptureSession.setEnabled(enabled)
+        call.resolve(buildSampleCaptureStatus())
+    }
+
+    @PluginMethod
+    fun clearSampleCapture(call: PluginCall) {
+        SampleCaptureSession.clear()
+        call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun exportEncryptedBackup(call: PluginCall) {
+        val pass = call.getString("passphrase").orEmpty()
+        if (pass.length < EncryptedBackupCrypto.MIN_PASSPHRASE_LENGTH) {
+            call.reject("La contraseña debe tener al menos ${EncryptedBackupCrypto.MIN_PASSPHRASE_LENGTH} caracteres.")
+            return
+        }
+        val today = LocalDate.now(ZoneId.of("America/Bogota")).toString()
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_TITLE, "personal-finance-$today.pfbackup")
+        }
+        startActivityForResult(call, intent, "onExportBackupFilePicked")
+    }
+
+    @ActivityCallback
+    private fun onExportBackupFilePicked(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val passChars = call.getString("passphrase").orEmpty().toCharArray()
+        call.data.remove("passphrase")
+        if (result.resultCode != Activity.RESULT_OK) {
+            passChars.fill('\u0000')
+            call.resolve(JSObject().put("cancelled", true))
+            return
+        }
+        val uri = result.data?.data
+        if (uri == null) {
+            passChars.fill('\u0000')
+            call.reject("No se seleccionó una ubicación para guardar el respaldo.")
+            return
+        }
+        dbExecutor.execute {
+            try {
+                val db = FinanceDatabase.getInstance(context)
+                val encrypted = BackupDatabaseCodec.exportEncrypted(db, passChars)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(encrypted)
+                    out.flush()
+                } ?: throw IllegalStateException("No se pudo abrir el archivo destino.")
+                val fileName = resolveDocumentName(uri) ?: "respaldo.pfbackup"
+                call.resolve(
+                    JSObject()
+                        .put("ok", true)
+                        .put("cancelled", false)
+                        .put("fileName", fileName)
+                        .put("byteSize", encrypted.size),
+                )
+            } catch (err: Exception) {
+                call.reject(err.message ?: "Error al generar el respaldo cifrado.")
+            } finally {
+                passChars.fill('\u0000')
+            }
+        }
+    }
+
+    @PluginMethod
+    fun importEncryptedBackup(call: PluginCall) {
+        val pass = call.getString("passphrase").orEmpty()
+        if (pass.isEmpty()) {
+            call.reject("Ingresa la contraseña del respaldo.")
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(call, intent, "onImportBackupFilePicked")
+    }
+
+    @ActivityCallback
+    private fun onImportBackupFilePicked(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val passChars = call.getString("passphrase").orEmpty().toCharArray()
+        call.data.remove("passphrase")
+        if (result.resultCode != Activity.RESULT_OK) {
+            passChars.fill('\u0000')
+            call.resolve(JSObject().put("cancelled", true))
+            return
+        }
+        val uri = result.data?.data
+        if (uri == null) {
+            passChars.fill('\u0000')
+            call.reject("No se seleccionó un archivo de respaldo.")
+            return
+        }
+        dbExecutor.execute {
+            try {
+                val bytes = readUriBytesBounded(uri, maxBytes = 64 * 1024 * 1024)
+                val db = FinanceDatabase.getInstance(context)
+                val summary = BackupDatabaseCodec.restoreEncrypted(db, bytes, passChars)
+                emitTransactionsChanged()
+                call.resolve(
+                    JSObject()
+                        .put("ok", true)
+                        .put("cancelled", false)
+                        .put("exportedAtUtcMillis", summary.exportedAtUtcMillis)
+                        .put("accountsRestored", summary.accountsRestored)
+                        .put("transactionsRestored", summary.transactionsRestored)
+                        .put("categoriesRestored", summary.categoriesRestored)
+                        .put("pendingEventsRestored", summary.pendingEventsRestored),
+                )
+            } catch (err: Exception) {
+                call.reject(err.message ?: "Error al restaurar el respaldo cifrado.")
+            } finally {
+                passChars.fill('\u0000')
+            }
+        }
+    }
+
+    private fun buildSampleCaptureStatus(): JSObject {
+        val arr = JSArray()
+        SampleCaptureSession.snapshot().forEach { s ->
+            val lines = JSArray()
+            s.textLinesTemplates.forEach { lines.put(it) }
+            arr.put(
+                JSObject()
+                    .put("id", s.id)
+                    .put("packageName", s.packageName)
+                    .put("sourceType", s.sourceType)
+                    .put("bankHint", s.bankHint)
+                    .put("titleTemplate", s.titleTemplate)
+                    .put("textTemplate", s.textTemplate)
+                    .put("subTextTemplate", s.subTextTemplate)
+                    .put("textLinesTemplates", lines)
+                    .put("isGroupSummary", s.isGroupSummary)
+                    .put("capturedAtUtcMillis", s.capturedAtUtcMillis),
+            )
+        }
+        return JSObject()
+            .put("enabled", SampleCaptureSession.isEnabled())
+            .put("samples", arr)
+    }
+
+    private fun readUriBytesBounded(uri: Uri, maxBytes: Int): ByteArray {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("No se pudo leer el archivo seleccionado.")
+        return input.use { stream ->
+            val buffer = ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(chunk)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("El archivo excede el tamaño máximo permitido.")
+                }
+                buffer.write(chunk, 0, read)
+            }
+            buffer.toByteArray()
+        }
+    }
+
+    private fun resolveDocumentName(uri: Uri): String? =
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
 
     @PluginMethod
     fun getIntegrationStatus(call: PluginCall) {

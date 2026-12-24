@@ -19,6 +19,7 @@ const ROUTE_DEFAULT_BACK: Record<string, string> = {
   '/imports': '/tabs/settings',
   '/reconciliation': '/tabs/settings',
   '/onboarding': DASHBOARD_PATH,
+  '/pending': DASHBOARD_PATH,
 };
 
 @Injectable({ providedIn: 'root' })

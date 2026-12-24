@@ -1,6 +1,8 @@
 import { PluralEsPipe } from '../pipes/plural-es.pipe';
 import {
   accountDisplayLabel,
+  bogotaCurrentYearMonth,
+  bogotaDateParts,
   cleanTransactionTitle,
   formatAccountLabel,
   formatCompactCop,
@@ -10,6 +12,7 @@ import {
   parseCopToMinor,
   priorityLabel,
   sourceTypeLabel,
+  toDateInputValue,
 } from './format.utils';
 
 describe('format.utils', () => {
@@ -33,6 +36,14 @@ describe('format.utils', () => {
     const bounds = monthBoundsUtc(2026, 11); // December 2026
     expect(new Date(bounds.fromUtcMillis).toISOString()).toBe('2026-12-01T05:00:00.000Z');
     expect(new Date(bounds.toUtcMillis).toISOString()).toBe('2027-01-01T04:59:59.999Z');
+  });
+
+  it('keeps late-evening Bogota timestamps in the current Bogota date and month', () => {
+    // 2026-12-31 20:00 America/Bogota === 2027-01-01 01:00 UTC
+    const dec31EveningBogota = Date.parse('2027-01-01T01:00:00.000Z');
+    expect(toDateInputValue(dec31EveningBogota)).toBe('2026-12-31');
+    expect(bogotaDateParts(dec31EveningBogota)).toEqual({ year: 2026, month: 11, day: 31 });
+    expect(bogotaCurrentYearMonth(dec31EveningBogota)).toEqual({ year: 2026, month: 11 });
   });
 
   it('translates NOTIFICATION_ASSISTED and avoids repeating bank name', () => {

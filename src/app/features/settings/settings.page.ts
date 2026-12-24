@@ -1,17 +1,26 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import {
+  AlertController,
   IonBadge,
+  IonButton,
+  IonButtons,
   IonContent,
   IonHeader,
   IonIcon,
+  IonInput,
   IonItem,
   IonLabel,
   IonList,
+  IonModal,
+  IonSegment,
+  IonSegmentButton,
   IonTitle,
   IonToggle,
   IonToolbar,
+  ToastController,
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
 import {
@@ -19,6 +28,7 @@ import {
   carOutline,
   cashOutline,
   checkmarkDoneOutline,
+  closeOutline,
   cloudUploadOutline,
   ellipsisHorizontalCircleOutline,
   flashOutline,
@@ -33,8 +43,10 @@ import {
   repeatOutline,
   restaurantOutline,
   schoolOutline,
+  shieldCheckmarkOutline,
   storefrontOutline,
   swapHorizontalOutline,
+  timeOutline,
   trendingUpOutline,
   walletOutline,
 } from 'ionicons/icons';
@@ -43,18 +55,21 @@ import { Category, ClassificationRule } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
 import { ThemeService } from '../../core/services/theme.service';
 import { EmptyStateComponent } from '../../shared/components/empty-state.component';
-import { priorityLabel } from '../../shared/utils/format.utils';
+import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.utils';
 
 @Component({
   selector: 'app-settings',
   standalone: true,
   imports: [
     CommonModule,
+    FormsModule,
     RouterLink,
     EmptyStateComponent,
     IonHeader,
     IonToolbar,
     IonTitle,
+    IonButtons,
+    IonButton,
     IonContent,
     IonList,
     IonItem,
@@ -62,6 +77,10 @@ import { priorityLabel } from '../../shared/utils/format.utils';
     IonLabel,
     IonBadge,
     IonToggle,
+    IonModal,
+    IonInput,
+    IonSegment,
+    IonSegmentButton,
   ],
   template: `
     <ion-header>
@@ -75,19 +94,28 @@ import { priorityLabel } from '../../shared/utils/format.utils';
         <div class="section-label">Herramientas</div>
         <div class="grouped-card">
           <ion-list lines="full">
-            <ion-item button [detail]="true" routerLink="/onboarding" [queryParams]="{ returnTo: '/tabs/settings' }">
-              <div class="tool-icon primary" slot="start">
-                <ion-icon name="notifications-outline"></ion-icon>
+            <ion-item button [detail]="true" routerLink="/pending" [queryParams]="{ returnTo: '/tabs/settings' }">
+              <div class="tool-icon warning" slot="start">
+                <ion-icon name="time-outline"></ion-icon>
               </div>
               <ion-label>
-                <h2>Bancos y notificaciones</h2>
-                <p>Permisos, canales bancarios y pendientes</p>
+                <h2>Bandeja de pendientes</h2>
+                <p>Avisos bancarios y movimientos por confirmar</p>
               </ion-label>
               @if (openPendingCount() > 0) {
                 <ion-badge color="warning" slot="end" class="tabular-nums" data-testid="settings-pending-badge">
                   {{ openPendingCount() }}
                 </ion-badge>
               }
+            </ion-item>
+            <ion-item button [detail]="true" routerLink="/onboarding" [queryParams]="{ returnTo: '/tabs/settings' }">
+              <div class="tool-icon primary" slot="start">
+                <ion-icon name="notifications-outline"></ion-icon>
+              </div>
+              <ion-label>
+                <h2>Bancos y notificaciones</h2>
+                <p>Permisos, salud de captura, batería y muestras</p>
+              </ion-label>
             </ion-item>
             <ion-item button [detail]="true" routerLink="/transfers" [queryParams]="{ returnTo: '/tabs/settings' }">
               <div class="tool-icon indigo" slot="start">
@@ -114,6 +142,21 @@ import { priorityLabel } from '../../shared/utils/format.utils';
               <ion-label>
                 <h2>Conciliación bancaria</h2>
                 <p>Comparar saldo registrado frente al real</p>
+              </ion-label>
+            </ion-item>
+          </ion-list>
+        </div>
+
+        <div class="section-label">Seguridad y respaldo</div>
+        <div class="grouped-card">
+          <ion-list lines="none">
+            <ion-item button [detail]="true" (click)="openBackupModal()" data-testid="open-backup-btn">
+              <div class="tool-icon teal" slot="start">
+                <ion-icon name="shield-checkmark-outline"></ion-icon>
+              </div>
+              <ion-label>
+                <h2>Respaldo cifrado</h2>
+                <p>Exportar o restaurar tus datos con contraseña</p>
               </ion-label>
             </ion-item>
           </ion-list>
@@ -175,6 +218,82 @@ import { priorityLabel } from '../../shared/utils/format.utils';
           }
         </div>
       </div>
+
+      <!-- Encrypted Backup & Restore Modal -->
+      <ion-modal [isOpen]="backupModalOpen()" (didDismiss)="closeBackupModal()">
+        <ng-template>
+          <ion-header>
+            <ion-toolbar>
+              <ion-title>Respaldo cifrado</ion-title>
+              <ion-buttons slot="end">
+                <ion-button fill="clear" (click)="closeBackupModal()" aria-label="Cerrar">
+                  <ion-icon slot="icon-only" name="close-outline"></ion-icon>
+                </ion-button>
+              </ion-buttons>
+            </ion-toolbar>
+          </ion-header>
+          <ion-content class="ion-padding">
+            <ion-segment [(ngModel)]="backupMode" (ionChange)="backupError.set(null)">
+              <ion-segment-button value="export">
+                <ion-label>Exportar</ion-label>
+              </ion-segment-button>
+              <ion-segment-button value="restore">
+                <ion-label>Restaurar</ion-label>
+              </ion-segment-button>
+            </ion-segment>
+
+            <p class="backup-note">
+              @if (backupMode === 'export') {
+                El archivo se cifra en tu dispositivo con AES-256-GCM y PBKDF2 antes de guardarse.
+                Guarda bien esta contraseña: no podemos recuperarla.
+              } @else {
+                Selecciona un archivo <code>.pfbackup</code> cifrado. La restauración solo reemplaza
+                los datos locales si la contraseña y la integridad del archivo son válidas.
+              }
+            </p>
+
+            <div class="grouped-card">
+              <ion-list lines="full">
+                <ion-item>
+                  <ion-input
+                    label="Contraseña (mínimo 8 caracteres)"
+                    labelPlacement="stacked"
+                    type="password"
+                    [(ngModel)]="backupPassphrase"
+                    autocomplete="new-password"
+                  ></ion-input>
+                </ion-item>
+                @if (backupMode === 'export') {
+                  <ion-item>
+                    <ion-input
+                      label="Confirmar contraseña"
+                      labelPlacement="stacked"
+                      type="password"
+                      [(ngModel)]="backupConfirm"
+                      autocomplete="new-password"
+                    ></ion-input>
+                  </ion-item>
+                }
+              </ion-list>
+            </div>
+
+            @if (backupError()) {
+              <p class="backup-error">{{ backupError() }}</p>
+            }
+
+            <ion-button
+              expand="block"
+              class="ion-margin-top"
+              [color]="backupMode === 'restore' ? 'warning' : 'primary'"
+              [disabled]="backupBusy()"
+              (click)="backupMode === 'export' ? onExportBackup() : confirmRestoreBackup()"
+              data-testid="backup-submit-btn"
+            >
+              {{ backupMode === 'export' ? 'Guardar respaldo cifrado' : 'Elegir archivo y restaurar' }}
+            </ion-button>
+          </ion-content>
+        </ng-template>
+      </ion-modal>
     </ion-content>
   `,
   styles: [
@@ -225,11 +344,32 @@ import { priorityLabel } from '../../shared/utils/format.utils';
         background: var(--app-surface-subtle);
         color: var(--ion-text-color);
       }
+      .tool-icon.warning {
+        background: rgba(245, 158, 11, 0.16);
+        color: #d97706;
+      }
+      .tool-icon.teal {
+        background: rgba(13, 148, 136, 0.16);
+        color: #0d9488;
+      }
+      .backup-note {
+        font-size: 13px;
+        color: var(--app-text-secondary);
+        margin: 14px 4px;
+        line-height: 1.45;
+      }
+      .backup-error {
+        font-size: 13px;
+        color: var(--app-expense);
+        margin: 10px 4px 0;
+      }
     `,
   ],
 })
 export class SettingsPage implements OnInit, OnDestroy {
   private readonly bridge = inject(FinanceBridgeService);
+  private readonly alertCtrl = inject(AlertController);
+  private readonly toastCtrl = inject(ToastController);
   readonly theme = inject(ThemeService);
   private sub?: Subscription;
 
@@ -237,13 +377,23 @@ export class SettingsPage implements OnInit, OnDestroy {
   readonly categories = signal<Category[]>([]);
   readonly openPendingCount = signal<number>(0);
   readonly priorityLabel = priorityLabel;
+  readonly backupModalOpen = signal<boolean>(false);
+  readonly backupBusy = signal<boolean>(false);
+  readonly backupError = signal<string | null>(null);
+
+  backupMode: 'export' | 'restore' = 'export';
+  backupPassphrase = '';
+  backupConfirm = '';
 
   constructor() {
     addIcons({
+      timeOutline,
       notificationsOutline,
       swapHorizontalOutline,
       cloudUploadOutline,
       checkmarkDoneOutline,
+      shieldCheckmarkOutline,
+      closeOutline,
       moonOutline,
       pricetagOutline,
       restaurantOutline,
@@ -296,6 +446,103 @@ export class SettingsPage implements OnInit, OnDestroy {
 
   categoryColor(categoryId: string): string {
     return this.categories().find((c) => c.id === categoryId)?.color ?? '#9ca3af';
+  }
+
+  openBackupModal(): void {
+    this.backupMode = 'export';
+    this.backupPassphrase = '';
+    this.backupConfirm = '';
+    this.backupError.set(null);
+    this.backupModalOpen.set(true);
+  }
+
+  closeBackupModal(): void {
+    this.backupPassphrase = '';
+    this.backupConfirm = '';
+    this.backupError.set(null);
+    this.backupModalOpen.set(false);
+  }
+
+  async onExportBackup(): Promise<void> {
+    if (this.backupBusy()) return;
+    if (this.backupPassphrase.length < 8) {
+      this.backupError.set('La contraseña debe tener al menos 8 caracteres.');
+      return;
+    }
+    if (this.backupPassphrase !== this.backupConfirm) {
+      this.backupError.set('Las contraseñas no coinciden.');
+      return;
+    }
+    const passphrase = this.backupPassphrase;
+    try {
+      this.backupBusy.set(true);
+      this.backupError.set(null);
+      const res = await this.bridge.exportEncryptedBackup(passphrase);
+      if (res.cancelled) return;
+      this.closeBackupModal();
+      const toast = await this.toastCtrl.create({
+        message: `Respaldo cifrado guardado${res.fileName ? ': ' + res.fileName : ''}`,
+        duration: 3000,
+        color: 'success',
+      });
+      await toast.present();
+    } catch (err) {
+      this.backupError.set(err instanceof Error ? err.message : 'Error al exportar respaldo');
+    } finally {
+      this.backupPassphrase = '';
+      this.backupConfirm = '';
+      this.backupBusy.set(false);
+    }
+  }
+
+  async confirmRestoreBackup(): Promise<void> {
+    if (this.backupBusy()) return;
+    if (!this.backupPassphrase) {
+      this.backupError.set('Ingresa la contraseña del respaldo.');
+      return;
+    }
+    const alert = await this.alertCtrl.create({
+      header: 'Restaurar respaldo',
+      message:
+        'Si el archivo y la contraseña son válidos, tus datos locales actuales serán reemplazados por los del respaldo.',
+      buttons: [
+        { text: 'Cancelar', role: 'cancel' },
+        {
+          text: 'Continuar',
+          role: 'destructive',
+          handler: () => {
+            void this.runRestoreBackup();
+          },
+        },
+      ],
+    });
+    await alert.present();
+  }
+
+  private async runRestoreBackup(): Promise<void> {
+    const passphrase = this.backupPassphrase;
+    try {
+      this.backupBusy.set(true);
+      this.backupError.set(null);
+      const res = await this.bridge.importEncryptedBackup(passphrase);
+      if (res.cancelled) return;
+      this.closeBackupModal();
+      await this.loadData();
+      const dateText = res.exportedAtUtcMillis
+        ? ` (${formatBogotaDateTime(res.exportedAtUtcMillis)})`
+        : '';
+      const toast = await this.toastCtrl.create({
+        message: `Respaldo restaurado${dateText}: ${res.transactionsRestored ?? 0} movimientos y ${res.accountsRestored ?? 0} cuentas`,
+        duration: 3500,
+        color: 'success',
+      });
+      await toast.present();
+    } catch (err) {
+      this.backupError.set(err instanceof Error ? err.message : 'Error al restaurar respaldo');
+    } finally {
+      this.backupPassphrase = '';
+      this.backupBusy.set(false);
+    }
   }
 
   private async loadData(): Promise<void> {

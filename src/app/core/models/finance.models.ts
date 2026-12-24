@@ -19,6 +19,57 @@ export interface NotificationAccessStatus {
   isSimulated?: boolean;
 }
 
+export type CaptureHealthLevel = 'OK' | 'NO_EVENTS_YET' | 'STALE' | 'WARNING' | 'DISCONNECTED';
+
+export interface CaptureHealthStatus {
+  granted: boolean;
+  connected: boolean;
+  postNotificationsGranted: boolean;
+  ignoringBatteryOptimizations: boolean;
+  manufacturer: string;
+  lastNotificationAtUtcMillis: number | null;
+  daysSinceLastNotification: number | null;
+  status: CaptureHealthLevel;
+  batteryGuideTitle: string;
+  batteryGuideSteps: string;
+  isSimulated?: boolean;
+}
+
+export interface ObfuscatedNotificationSample {
+  id: string;
+  packageName: string;
+  sourceType: 'BANK_APP' | 'SMS' | string;
+  bankHint: string | null;
+  titleTemplate: string;
+  textTemplate: string;
+  subTextTemplate: string;
+  textLinesTemplates: string[];
+  isGroupSummary: boolean;
+  capturedAtUtcMillis: number;
+}
+
+export interface SampleCaptureStatus {
+  enabled: boolean;
+  samples: ObfuscatedNotificationSample[];
+}
+
+export interface ExportBackupResult {
+  ok?: boolean;
+  cancelled?: boolean;
+  fileName?: string;
+  byteSize?: number;
+}
+
+export interface ImportBackupResult {
+  ok?: boolean;
+  cancelled?: boolean;
+  exportedAtUtcMillis?: number;
+  accountsRestored?: number;
+  transactionsRestored?: number;
+  categoriesRestored?: number;
+  pendingEventsRestored?: number;
+}
+
 export interface PendingNotificationEvent {
   id: string;
   bankCode: BankCode;

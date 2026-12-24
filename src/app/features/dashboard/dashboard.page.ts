@@ -57,6 +57,7 @@ import { EmptyStateComponent } from '../../shared/components/empty-state.compone
 import {
   accountTypeLabel,
   bankShortCode,
+  bogotaCurrentYearMonth,
   formatAccountLabel,
   formatCompactCop,
   formatCopMinor,
@@ -105,9 +106,9 @@ Chart.register(
         <ion-title>Resumen</ion-title>
         <ion-buttons slot="end">
           <ion-button
-            routerLink="/onboarding"
+            routerLink="/pending"
             [queryParams]="{ returnTo: '/tabs/dashboard' }"
-            aria-label="Bancos y notificaciones"
+            aria-label="Bandeja de pendientes"
             class="bell-btn"
           >
             <ion-icon slot="icon-only" name="notifications-outline"></ion-icon>
@@ -539,9 +540,9 @@ export class DashboardPage implements OnInit, AfterViewInit, OnDestroy {
   @ViewChild('barCanvas') barCanvas?: ElementRef<HTMLCanvasElement>;
   @ViewChild('doughnutCanvas') doughnutCanvas?: ElementRef<HTMLCanvasElement>;
 
-  private readonly now = new Date();
-  readonly selectedYear = signal(this.now.getUTCFullYear());
-  readonly selectedMonth = signal(this.now.getUTCMonth());
+  private readonly initialBogota = bogotaCurrentYearMonth();
+  readonly selectedYear = signal(this.initialBogota.year);
+  readonly selectedMonth = signal(this.initialBogota.month);
   readonly summary = signal<DashboardSummary | null>(null);
   readonly openPendingCount = signal<number>(0);
 
@@ -576,17 +577,17 @@ export class DashboardPage implements OnInit, AfterViewInit, OnDestroy {
   }
 
   isCurrentMonth(): boolean {
-    const current = new Date();
+    const current = bogotaCurrentYearMonth();
     return (
-      this.selectedYear() === current.getUTCFullYear() &&
-      this.selectedMonth() === current.getUTCMonth()
+      this.selectedYear() === current.year &&
+      this.selectedMonth() === current.month
     );
   }
 
   async resetToCurrentMonth(): Promise<void> {
-    const current = new Date();
-    this.selectedYear.set(current.getUTCFullYear());
-    this.selectedMonth.set(current.getUTCMonth());
+    const current = bogotaCurrentYearMonth();
+    this.selectedYear.set(current.year);
+    this.selectedMonth.set(current.month);
     await this.loadDashboard();
   }
 
@@ -625,8 +626,8 @@ export class DashboardPage implements OnInit, AfterViewInit, OnDestroy {
   }
 
   async shiftMonth(delta: number): Promise<void> {
-    const current = new Date();
-    const maxIndex = current.getUTCFullYear() * 12 + current.getUTCMonth();
+    const current = bogotaCurrentYearMonth();
+    const maxIndex = current.year * 12 + current.month;
     const nextIndex = this.selectedYear() * 12 + this.selectedMonth() + delta;
     if (delta > 0 && nextIndex > maxIndex) return;
     const d = new Date(Date.UTC(this.selectedYear(), this.selectedMonth() + delta, 1));
