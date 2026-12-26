@@ -1,10 +1,13 @@
 package com.personalfinance.app
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.OnBackPressedCallback
 import com.getcapacitor.BridgeActivity
 import com.personalfinance.bridge.FinanceBridgePlugin
+import com.personalfinance.integrations.receipt.ReceiptOcrProcessor
 import com.personalfinance.notifications.AssistedNotificationManager
 
 class MainActivity : BridgeActivity() {
@@ -22,18 +25,34 @@ class MainActivity : BridgeActivity() {
                 }
             },
         )
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleNotificationIntent(intent: Intent?) {
-        val eventId = intent?.getStringExtra(AssistedNotificationManager.EXTRA_PENDING_EVENT_ID)
-            ?.takeIf { it.isNotBlank() } ?: return
-        FinanceBridgePlugin.dispatchOpenPendingEvent(eventId)
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val eventId = intent.getStringExtra(AssistedNotificationManager.EXTRA_PENDING_EVENT_ID)
+            ?.takeIf { it.isNotBlank() }
+        if (eventId != null) {
+            FinanceBridgePlugin.dispatchOpenPendingEvent(eventId)
+            return
+        }
+
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+            val imageUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (imageUri != null) {
+                ReceiptOcrProcessor.processSharedImage(this, imageUri)
+            }
+        }
     }
 }

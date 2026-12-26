@@ -576,7 +576,12 @@ export class PendingPage implements OnInit, OnDestroy {
   readonly accountsForCompletingBank = computed(() => {
     const ev = this.completingEvent();
     if (!ev) return [];
-    return this.accounts().filter((a) => a.bankCode === ev.bankCode && !a.archived);
+    const active = this.accounts().filter((a) => !a.archived);
+    if (ev.reason === 'RECEIPT_IMAGE_REVIEW' || ev.bankCode === ('OTHER' as unknown as typeof ev.bankCode)) {
+      return active;
+    }
+    const matching = active.filter((a) => a.bankCode === ev.bankCode);
+    return matching.length > 0 ? matching : active;
   });
 
   constructor() {
@@ -908,6 +913,8 @@ export class PendingPage implements OnInit, OnDestroy {
 
   reasonLabel(reason: string): string {
     switch (reason) {
+      case 'RECEIPT_IMAGE_REVIEW':
+        return 'Comprobante en imagen';
       case 'SMS_CONFIRMATION_REQUIRED':
         return 'SMS por confirmar';
       case 'CONFIRMATION_REQUIRED':

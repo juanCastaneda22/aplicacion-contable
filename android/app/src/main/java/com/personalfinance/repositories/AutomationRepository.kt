@@ -511,6 +511,8 @@ class AutomationRepository(
                 null -> null
             }
 
+        val isReceiptImage = current.reason.equals("RECEIPT_IMAGE_REVIEW", ignoreCase = true) ||
+            current.sourceIdentifier.startsWith("receipt:")
         val bankAccounts = activeAccountRecordsForBank(current.bankCode)
         val resolvedAccountId = accountId?.takeIf { it.isNotBlank() }
             ?: current.suggestedAccountId?.takeIf { id -> bankAccounts.any { it.id == id } }
@@ -518,7 +520,11 @@ class AutomationRepository(
 
         val validAccount = resolvedAccountId
             ?.let { database.accountDao().getById(it) }
-            ?.takeIf { it.status == "ACTIVE" && it.bankCode.equals(current.bankCode, ignoreCase = true) }
+            ?.takeIf {
+                it.status == "ACTIVE" &&
+                    (isReceiptImage || current.bankCode.equals("OTHER", ignoreCase = true) ||
+                        it.bankCode.equals(current.bankCode, ignoreCase = true))
+            }
         if (!accountId.isNullOrBlank() && validAccount == null) {
             return PendingResolutionResult.InvalidInput("Selecciona una cuenta activa de ${BankCode.fromCode(current.bankCode)?.displayName ?: current.bankCode}")
         }
@@ -606,16 +612,28 @@ class AutomationRepository(
                     updatedAt = now,
                 ),
             )
+            val sourceType = when {
+                current.packageName.equals("SMS", ignoreCase = true) ||
+                    current.sourceIdentifier.startsWith("sms:") -> "SMS_ASSISTED"
+                current.sourceIdentifier.startsWith("receipt:") ||
+                    current.reason.equals("RECEIPT_IMAGE_REVIEW", ignoreCase = true) -> "RECEIPT_IMAGE"
+                else -> "NOTIFICATION_ASSISTED"
+            }
+            val existingOrigin = database.transactionSourceDao().findByOrigin(sourceType, current.sourceIdentifier)
+            val resolvedSourceIdentifier = when {
+                existingOrigin == null -> current.sourceIdentifier
+                // Messaging apps reuse notificationKey across SMS messages in the same thread,
+                // so append a content-hash suffix when the payload differs.
+                existingOrigin.payloadHash != current.contentHash ->
+                    "${current.sourceIdentifier}#${current.contentHash.take(16)}"
+                else -> "${current.sourceIdentifier}#${eventId.take(8)}"
+            }
             database.transactionSourceDao().insert(
                 TransactionSourceEntity(
                     id = UUID.randomUUID().toString(),
                     transactionId = txId,
-                    sourceType = if (current.packageName.equals("SMS", ignoreCase = true)) {
-                        "SMS_ASSISTED"
-                    } else {
-                        "NOTIFICATION_ASSISTED"
-                    },
-                    sourceIdentifier = current.sourceIdentifier,
+                    sourceType = sourceType,
+                    sourceIdentifier = resolvedSourceIdentifier,
                     payloadHash = current.contentHash,
                     createdAt = now,
                 ),

@@ -152,4 +152,60 @@ class CajaSocialSmsParserTest {
         )
         assertEquals("GROUP_SUMMARY", (summary as ParserResult.Ignored).reason)
     }
+
+    @Test
+    fun parsesRealTxExitosaOwnAccountsTransferWithoutDollarSign() {
+        val parser = CajaSocialSmsParser(validatedSenders = setOf(syntheticSender))
+        val result = parser.parse(
+            RawBankNotification(
+                packageName = googleMessagesPkg,
+                title = syntheticSender,
+                text = "TX EXITOSA en *2942.El 2026.12.15 a las 11:38 un(a) TRANSFERENCIAS CUENTAS PROPIAS por  929,964.00.Banco Caja Social.",
+                postedAtUtcMillis = 1_766_432_200_000L,
+            ),
+        )
+        assertTrue(result is ParserResult.PendingReview)
+        val pending = result as ParserResult.PendingReview
+        assertEquals("SMS_CONFIRMATION_REQUIRED", pending.reason)
+        assertEquals(92_996_400L, pending.detectedAmountMinor)
+        assertNull(pending.detectedDirection)
+        assertTrue(pending.redactedSummary.contains("TRANSFERENCIAS CUENTAS PROPIAS"))
+    }
+
+    @Test
+    fun parsesRealTxExitosaSavingsWithdrawalAndSetsExactBogotaTime() {
+        val parser = CajaSocialSmsParser(validatedSenders = setOf(syntheticSender))
+        val result = parser.parse(
+            RawBankNotification(
+                packageName = googleMessagesPkg,
+                title = syntheticSender,
+                text = "TX EXITOSA en *2942.El 2026.12.15 a las 19:06 un(a) RETIRO CUENTA DE AHORRO por  700,000.00.Banco Caja Social",
+                postedAtUtcMillis = 1_766_432_200_000L,
+            ),
+        )
+        assertTrue(result is ParserResult.PendingReview)
+        val pending = result as ParserResult.PendingReview
+        assertEquals(70_000_000L, pending.detectedAmountMinor)
+        assertEquals(TransactionDirection.DEBIT, pending.detectedDirection)
+        assertEquals(TransactionType.EXPENSE, pending.detectedType)
+        assertEquals("SAVINGS", pending.productHint)
+    }
+
+    @Test
+    fun parsesRealEnviasteLlaveSmsWithoutDollarSign() {
+        val parser = CajaSocialSmsParser(validatedSenders = setOf(syntheticSender))
+        val result = parser.parse(
+            RawBankNotification(
+                packageName = googleMessagesPkg,
+                title = syntheticSender,
+                text = "A@Hola! Enviaste  1,00 a una llave. Consulta el movimiento en tu cuenta del Banco Caja Social. Mas info en la Linea Amiga #233.",
+                postedAtUtcMillis = 1_766_432_200_000L,
+            ),
+        )
+        assertTrue(result is ParserResult.PendingReview)
+        val pending = result as ParserResult.PendingReview
+        assertEquals(100L, pending.detectedAmountMinor)
+        assertEquals(TransactionDirection.DEBIT, pending.detectedDirection)
+        assertEquals(TransactionType.EXPENSE, pending.detectedType)
+    }
 }
