@@ -115,6 +115,10 @@ class CajaSocialSmsParser(
             )
         }
 
+        // Built-in verified Banco Caja Social SMS formats (always require manual confirmation).
+        parseTxExitosaFormat(cleanBody, sourceId, notification.postedAtUtcMillis)?.let { return it }
+        parseEnviasteLlaveFormat(cleanBody, sourceId, notification.postedAtUtcMillis)?.let { return it }
+
         // Safe general extraction ONLY for validated senders (never persists unvalidated senders).
         val hasOutflow = OUTFLOW_CUES.containsMatchIn(normalizedBody)
         val hasInflow = INFLOW_CUES.containsMatchIn(normalizedBody)
@@ -165,8 +169,85 @@ class CajaSocialSmsParser(
         )
     }
 
+    private fun parseTxExitosaFormat(
+        cleanBody: String,
+        sourceId: String,
+        fallbackPostedAtUtcMillis: Long,
+    ): ParserResult.PendingReview? {
+        val match = TX_EXITOSA_PATTERN.find(cleanBody) ?: return null
+        val accountTail = match.groupValues[1].trim()
+        val year = match.groupValues[2].toIntOrNull() ?: return null
+        val month = match.groupValues[3].toIntOrNull() ?: return null
+        val day = match.groupValues[4].toIntOrNull() ?: return null
+        val hour = match.groupValues[5].toIntOrNull() ?: return null
+        val minute = match.groupValues[6].toIntOrNull() ?: return null
+        val operationLabel = match.groupValues[7].trim()
+        val rawAmount = (match.groupValues[8] + match.groupValues[9]).trim()
+        val amountMinor = CopAmountParser.parseToMinor(rawAmount) ?: return null
+
+        val normOp = NotificationFilter.normalizeForFilter(operationLabel)
+        val direction: TransactionDirection? = when {
+            normOp.contains("cuentas propias") -> null
+            OUTFLOW_CUES.containsMatchIn(normOp) -> TransactionDirection.DEBIT
+            INFLOW_CUES.containsMatchIn(normOp) -> TransactionDirection.CREDIT
+            else -> null
+        }
+        val type: TransactionType? = when {
+            REFUND_CUES.containsMatchIn(normOp) && direction == TransactionDirection.CREDIT -> TransactionType.REFUND
+            direction == TransactionDirection.CREDIT -> TransactionType.INCOME
+            direction == TransactionDirection.DEBIT -> TransactionType.EXPENSE
+            else -> null
+        }
+        val productHint = when {
+            CREDIT_CARD_CUES.containsMatchIn(normOp) -> "CREDIT_CARD"
+            SAVINGS_CUES.containsMatchIn(normOp) -> "SAVINGS"
+            else -> null
+        }
+        val eventMillis = runCatching {
+            java.time.LocalDateTime.of(year, month, day, hour, minute)
+                .atZone(java.time.ZoneId.of("America/Bogota"))
+                .toInstant()
+                .toEpochMilli()
+        }.getOrDefault(fallbackPostedAtUtcMillis)
+
+        return ParserResult.PendingReview(
+            bank = bankCode,
+            reason = "SMS_CONFIRMATION_REQUIRED",
+            transactionAtUtcMillis = eventMillis,
+            sourceIdentifier = sourceId,
+            detectedDirection = direction,
+            detectedType = type,
+            detectedAmountMinor = amountMinor,
+            productHint = productHint,
+            redactedSummary = redactSummary("$operationLabel (*$accountTail)"),
+            reference = null,
+        )
+    }
+
+    private fun parseEnviasteLlaveFormat(
+        cleanBody: String,
+        sourceId: String,
+        postedAtUtcMillis: Long,
+    ): ParserResult.PendingReview? {
+        val match = ENVIASTE_LLAVE_PATTERN.find(cleanBody) ?: return null
+        val rawAmount = match.groupValues[1].trim()
+        val amountMinor = CopAmountParser.parseToMinor(rawAmount) ?: return null
+        return ParserResult.PendingReview(
+            bank = bankCode,
+            reason = "SMS_CONFIRMATION_REQUIRED",
+            transactionAtUtcMillis = postedAtUtcMillis,
+            sourceIdentifier = sourceId,
+            detectedDirection = TransactionDirection.DEBIT,
+            detectedType = TransactionType.EXPENSE,
+            detectedAmountMinor = amountMinor,
+            productHint = null,
+            redactedSummary = "Envío a una llave · Banco Caja Social",
+            reference = null,
+        )
+    }
+
     private fun extractOperationAmountMinor(content: String): Long? {
-        val candidates = AMOUNT_CANDIDATE_PATTERN.findAll(content)
+        val currencyCandidates = AMOUNT_CANDIDATE_PATTERN.findAll(content)
             .filter { match ->
                 val prefixStart = (match.range.first - 28).coerceAtLeast(0)
                 val preceding = NotificationFilter.normalizeForFilter(content.substring(prefixStart, match.range.first))
@@ -174,7 +255,14 @@ class CajaSocialSmsParser(
             }
             .mapNotNull { CopAmountParser.parseToMinor(it.value) }
             .toList()
-        return if (candidates.size == 1) candidates.first() else null
+        if (currencyCandidates.size == 1) return currencyCandidates.first()
+        if (currencyCandidates.isNotEmpty()) return null
+
+        // Fallback for SMS formats where the '$' symbol is stripped (e.g. "por  929,964.00", "Enviaste  1,00").
+        val bareCandidates = BARE_AMOUNT_AFTER_CUE.findAll(content)
+            .mapNotNull { CopAmountParser.parseToMinor(it.groupValues[1]) }
+            .toList()
+        return if (bareCandidates.size == 1) bareCandidates.first() else null
     }
 
     private fun extractReference(content: String): String? {
@@ -196,6 +284,18 @@ class CajaSocialSmsParser(
         private val LONG_DIGITS = Regex("""\b\d{5,}\b""")
         private val HIDDEN_PREVIEW_PATTERN = Regex(
             """^\s*(\d+\s+mensajes?\s+nuevos?|nuevo\s+mensaje|contenido\s+oculto|sensitive\s+notification\s+content\s+hidden)\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val TX_EXITOSA_PATTERN = Regex(
+            """TX\s+EXITOSA\s+en\s+\*(\d{3,6})\s*\.\s*El\s+(\d{4})\.(\d{2})\.(\d{2})\s+a\s+las\s+(\d{2}):(\d{2})\s+un\(a\)\s+(.+?)\s+por\s+(?:COP\s*|\$\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:([.,]\d{1,2}))?""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val ENVIASTE_LLAVE_PATTERN = Regex(
+            """\bEnviaste\s+(?:COP\s*|\$\s*)?((?:\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2})?)\s+a\s+una\s+llave""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val BARE_AMOUNT_AFTER_CUE = Regex(
+            """\b(?:por|enviaste|pagaste|recibiste|retiro|compra|valor|abono|monto)\s+((?:\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2})?)(?=\s|\.|$)""",
             RegexOption.IGNORE_CASE,
         )
         private val AMOUNT_CANDIDATE_PATTERN = Regex(

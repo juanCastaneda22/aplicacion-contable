@@ -736,6 +736,8 @@ export class TransactionsPage implements OnInit, OnDestroy {
   formReference = '';
   formDate = toDateInputValue(Date.now());
   formStatus: TransactionStatus = 'CONFIRMED';
+  private originalTransactionAt: number | null = null;
+  private originalFormDate = '';
   saveFutureRule = false;
 
   readonly formatCopMinor = formatCopMinor;
@@ -955,6 +957,8 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.formDescription = '';
     this.formReference = '';
     this.formDate = toDateInputValue(Date.now());
+    this.originalTransactionAt = null;
+    this.originalFormDate = '';
     this.formStatus = 'CONFIRMED';
     this.saveFutureRule = false;
     this.formError.set(null);
@@ -973,6 +977,8 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.formDescription = tx.description;
     this.formReference = tx.reference ?? '';
     this.formDate = toDateInputValue(tx.transactionAt);
+    this.originalTransactionAt = tx.transactionAt;
+    this.originalFormDate = this.formDate;
     this.formStatus = tx.status;
     this.saveFutureRule = false;
     this.formError.set(null);
@@ -1048,10 +1054,25 @@ export class TransactionsPage implements OnInit, OnDestroy {
       if (!this.formDescription.trim()) throw new Error('Ingresa una descripción');
       const amountMinor = parseCopToMinor(this.formAmount, false);
       if (amountMinor <= 0) throw new Error('El monto debe ser mayor a cero');
-      const transactionAt = Date.parse(`${this.formDate}T17:00:00.000Z`);
-      if (!Number.isFinite(transactionAt)) throw new Error('Fecha inválida');
-
       const id = this.editingId();
+      let transactionAt: number;
+      if (id && this.originalTransactionAt !== null) {
+        if (this.formDate === this.originalFormDate) {
+          transactionAt = this.originalTransactionAt;
+        } else {
+          // Preserve original Bogota time-of-day when only the calendar date changes.
+          const bogotaOrig = new Date(this.originalTransactionAt - 5 * 60 * 60 * 1000);
+          const hh = String(bogotaOrig.getUTCHours()).padStart(2, '0');
+          const mm = String(bogotaOrig.getUTCMinutes()).padStart(2, '0');
+          const ss = String(bogotaOrig.getUTCSeconds()).padStart(2, '0');
+          transactionAt = Date.parse(`${this.formDate}T${hh}:${mm}:${ss}-05:00`);
+        }
+      } else if (this.formDate === toDateInputValue(Date.now())) {
+        transactionAt = Date.now();
+      } else {
+        transactionAt = Date.parse(`${this.formDate}T12:00:00-05:00`);
+      }
+      if (!Number.isFinite(transactionAt)) throw new Error('Fecha inválida');
       let ruleSaved = false;
       if (id) {
         await this.bridge.updateTransaction({
