@@ -30,16 +30,26 @@ class DatabaseKeyManager(private val context: Context) {
         if (!encryptedB64.isNullOrBlank() && !ivB64.isNullOrBlank()) {
             val cipherBytes = Base64.decode(encryptedB64, Base64.NO_WRAP)
             val ivBytes = Base64.decode(ivB64, Base64.NO_WRAP)
-            return decrypt(secretKey, cipherBytes, ivBytes)
+            try {
+                return decrypt(secretKey, cipherBytes, ivBytes)
+            } finally {
+                cipherBytes.fill(0)
+                ivBytes.fill(0)
+            }
         }
 
         val rawPassphrase = ByteArray(PASSPHRASE_LENGTH_BYTES)
         SecureRandom().nextBytes(rawPassphrase)
         val (cipherBytes, ivBytes) = encrypt(secretKey, rawPassphrase)
-        prefs.edit()
-            .putString(KEY_ENCRYPTED_PASSPHRASE, Base64.encodeToString(cipherBytes, Base64.NO_WRAP))
-            .putString(KEY_IV, Base64.encodeToString(ivBytes, Base64.NO_WRAP))
-            .apply()
+        try {
+            prefs.edit()
+                .putString(KEY_ENCRYPTED_PASSPHRASE, Base64.encodeToString(cipherBytes, Base64.NO_WRAP))
+                .putString(KEY_IV, Base64.encodeToString(ivBytes, Base64.NO_WRAP))
+                .apply()
+        } finally {
+            cipherBytes.fill(0)
+            ivBytes.fill(0)
+        }
         return rawPassphrase
     }
 

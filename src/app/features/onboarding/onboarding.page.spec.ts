@@ -172,4 +172,61 @@ describe('OnboardingPage', () => {
 
     expect(reqSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('renders Google Wallet optional card and toggles opt-in config cleanly', async () => {
+    vi.spyOn(mockBridge, 'getNotificationAccessStatus').mockResolvedValue({
+      granted: true,
+      connected: true,
+      postNotificationsGranted: true,
+      isSimulated: false,
+    });
+    vi.spyOn(mockBridge, 'getIntegrationStatus').mockResolvedValue({
+      isSimulated: false,
+      banks: [],
+    });
+    vi.spyOn(mockBridge, 'getGoogleWalletConfig').mockResolvedValue({
+      enabled: false,
+      packageName: 'com.google.android.apps.walletnfcrel',
+      installed: true,
+      formatValidated: false,
+    });
+    const setWalletSpy = vi
+      .spyOn(mockBridge, 'setGoogleWalletConfig')
+      .mockImplementation(async ({ enabled }) => ({
+        enabled,
+        packageName: 'com.google.android.apps.walletnfcrel',
+        installed: true,
+        formatValidated: false,
+      }));
+
+    const fixture = TestBed.createComponent(OnboardingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const card = host.querySelector('[data-testid="google-wallet-card"]');
+    expect(card).not.toBeNull();
+    expect(host.querySelector('[data-testid="google-wallet-toggle"]')).not.toBeNull();
+
+    const cardText = card?.textContent ?? '';
+    expect(cardText).toContain('Google Wallet — Tarjetas de crédito (opcional)');
+    expect(cardText).toContain('Pendientes');
+    expect(cardText).toContain('Evita duplicados');
+    expect(cardText).toContain('Pendiente de muestras reales');
+    expect(cardText).toContain('App instalada · com.google.android.apps.walletnfcrel');
+
+    const comp = fixture.componentInstance;
+    expect(comp.googleWalletConfig().enabled).toBe(false);
+
+    await comp.onGoogleWalletToggle(true);
+    await comp.onGoogleWalletToggle(true); // duplicate value must not double-fire
+    expect(setWalletSpy).toHaveBeenCalledTimes(1);
+    expect(setWalletSpy).toHaveBeenCalledWith({ enabled: true });
+    expect(comp.googleWalletConfig().enabled).toBe(true);
+
+    await comp.onGoogleWalletToggle(false);
+    expect(setWalletSpy).toHaveBeenCalledTimes(2);
+    expect(comp.googleWalletConfig().enabled).toBe(false);
+  });
 });

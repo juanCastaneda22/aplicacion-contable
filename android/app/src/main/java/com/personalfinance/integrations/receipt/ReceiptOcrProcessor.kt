@@ -8,6 +8,9 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.personalfinance.bridge.FinanceBridgePlugin
 import com.personalfinance.database.FinanceDatabase
 import com.personalfinance.database.entities.PendingNotificationEventEntity
+import com.personalfinance.domain.classification.ClassificationEngine
+import com.personalfinance.domain.classification.ClassificationRuleRecord
+import com.personalfinance.domain.classification.RuleMatchType
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -28,6 +31,12 @@ object ReceiptOcrProcessor {
         val inputImage = try {
             InputImage.fromFilePath(appContext, imageUri)
         } catch (_: Exception) {
+            executor.execute {
+                val eventId = storePendingReceipt(appContext, "")
+                if (eventId != null) {
+                    FinanceBridgePlugin.dispatchOpenPendingEvent(eventId)
+                }
+            }
             return
         }
 
@@ -74,6 +83,19 @@ object ReceiptOcrProcessor {
                 .filter { it.bankCode.equals(parsed.bankCode, ignoreCase = true) }
             val suggestedAccountId = if (matchingAccounts.size == 1) matchingAccounts.first().id else null
 
+            val enabledRules = db.classificationRuleDao().getEnabledByPriority().map {
+                ClassificationRuleRecord(
+                    id = it.id,
+                    pattern = it.pattern,
+                    matchType = RuleMatchType.valueOf(it.matchType),
+                    categoryId = it.categoryId,
+                    priority = it.priority,
+                    enabled = it.enabled,
+                )
+            }
+            val suggestedCategoryId = ClassificationEngine().classify(parsed.redactedSummary, enabledRules)
+            val postedAtMillis = parsed.detectedDateUtcMillis.takeIf { it > 0L } ?: now
+
             val eventId = UUID.randomUUID().toString()
             val entity = PendingNotificationEventEntity(
                 id = eventId,
@@ -85,7 +107,7 @@ object ReceiptOcrProcessor {
                 detectedType = parsed.detectedType?.name,
                 detectedAmountMinor = parsed.detectedAmountMinor,
                 suggestedAccountId = suggestedAccountId,
-                suggestedCategoryId = null,
+                suggestedCategoryId = suggestedCategoryId,
                 productHint = null,
                 redactedSummary = parsed.redactedSummary,
                 reference = parsed.reference,
@@ -93,7 +115,7 @@ object ReceiptOcrProcessor {
                 status = "PENDING",
                 resolvedTransactionId = null,
                 notificationId = (now and 0x7fffffffL).toInt(),
-                postedAtUtcMillis = now,
+                postedAtUtcMillis = postedAtMillis,
                 createdAt = now,
                 updatedAt = now,
             )

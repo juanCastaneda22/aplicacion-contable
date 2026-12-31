@@ -53,9 +53,11 @@ class Migration1To2InstrumentedTest {
 
         val migratedDb = helper.runMigrationsAndValidate(
             TEST_DB,
-            2,
+            4,
             true,
             DatabaseMigrations.MIGRATION_1_2,
+            DatabaseMigrations.MIGRATION_2_3,
+            DatabaseMigrations.MIGRATION_3_4,
         )
 
         migratedDb.query("SELECT id, description, amount_minor FROM transactions WHERE id = 'tx-1'").use { cursor ->

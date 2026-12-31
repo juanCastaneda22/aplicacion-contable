@@ -43,11 +43,14 @@ class AuthorizedBankRegistry(
     fun getVerifiedPackagesSnapshot(): Map<String, BankCode> = verifiedPackages.toMap()
 
     companion object {
+        const val GOOGLE_WALLET_PACKAGE = "com.google.android.apps.walletnfcrel"
+
         private const val PREFS_NAME = "personal_finance_prefs"
         private const val KEY_ENABLED_BANKS = "enabled_banks"
         private const val KEY_CS_SMS_ENABLED = "caja_social_sms_enabled"
         private const val KEY_CS_SMS_APP = "caja_social_sms_app"
         private const val KEY_CS_SMS_SENDERS = "caja_social_sms_senders"
+        private const val KEY_GOOGLE_WALLET_ENABLED = "google_wallet_enabled"
 
         /**
          * Official Google Play package IDs verified against public Play Store listings:
@@ -137,6 +140,20 @@ class AuthorizedBankRegistry(
                 .putStringSet(KEY_CS_SMS_SENDERS, clean)
                 .apply()
         }
+
+        fun isGoogleWalletEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_GOOGLE_WALLET_ENABLED, false)
+
+        fun setGoogleWalletEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_GOOGLE_WALLET_ENABLED, enabled)
+                .apply()
+        }
+
+        fun isGoogleWalletInstalled(context: Context): Boolean =
+            isPackageInstalled(context, GOOGLE_WALLET_PACKAGE)
 
         fun isPackageInstalled(context: Context, packageName: String): Boolean =
             runCatching {

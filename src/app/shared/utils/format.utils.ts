@@ -85,15 +85,57 @@ export function toDateInputValue(utcMillis: number): string {
 }
 
 export function bankLabel(code?: BankCode | string | null): string {
-  switch (code) {
+  switch ((code ?? '').toUpperCase()) {
     case 'NEQUI':
       return 'Nequi';
     case 'NU':
       return 'Nu';
     case 'CAJA_SOCIAL':
       return 'Banco Caja Social';
+    case 'CASH':
+      return 'Efectivo';
+    case 'GOOGLE_WALLET':
+      return 'Google Wallet';
+    case 'OTHER':
+      return 'Banco no identificado';
+    case 'BANCOLOMBIA':
+      return 'Bancolombia';
+    case 'DAVIPLATA':
+      return 'Daviplata';
+    case 'DAVIVIENDA':
+      return 'Davivienda';
+    case 'BBVA':
+      return 'BBVA';
+    case 'BANCO_DE_BOGOTA':
+      return 'Banco de Bogotá';
+    case 'BANCO_OCCIDENTE':
+      return 'Banco de Occidente';
+    case 'BANCO_POPULAR':
+      return 'Banco Popular';
+    case 'AV_VILLAS':
+      return 'Banco AV Villas';
+    case 'SCOTIABANK':
+      return 'Scotiabank Colpatria';
+    case 'LULO':
+      return 'Lulo Bank';
+    case 'FALABELLA':
+      return 'Banco Falabella';
+    case 'ITAU':
+      return 'Itaú';
+    case 'BANCO_AGRARIO':
+      return 'Banco Agrario';
+    case 'RAPPIPAY':
+      return 'RappiPay';
+    case 'MOVII':
+      return 'Movii';
+    case 'DALE':
+      return 'dale!';
+    case 'UALA':
+      return 'Ualá';
+    case 'BRE_B':
+      return 'Bre-B';
     default:
-      return code ?? 'Banco';
+      return code || 'Banco';
   }
 }
 
@@ -105,6 +147,8 @@ export function accountTypeLabel(type: AccountType): string {
       return 'Depósito personal';
     case 'CREDIT_CARD':
       return 'Tarjeta de crédito';
+    case 'CASH':
+      return 'Efectivo';
   }
 }
 
@@ -148,6 +192,8 @@ export function sourceTypeLabel(sourceType: string): string {
       return 'SMS';
     case 'SMS_ASSISTED':
       return 'SMS asistido';
+    case 'RECEIPT_IMAGE':
+      return 'Comprobante en imagen';
     case 'IMPORT_CSV':
       return 'Extracto CSV';
     case 'IMPORT_PDF':
@@ -182,13 +228,19 @@ export function formatAccountLabel(accountName?: string | null, bankCode?: BankC
 }
 
 export function bankShortCode(code?: BankCode | string | null): string {
-  switch (code) {
+  switch ((code ?? '').toUpperCase()) {
     case 'NEQUI':
       return 'N';
     case 'NU':
       return 'nu';
     case 'CAJA_SOCIAL':
       return 'BCS';
+    case 'CASH':
+      return '$';
+    case 'GOOGLE_WALLET':
+      return 'GW';
+    case 'OTHER':
+      return '?';
     default:
       return (code ?? 'B').slice(0, 2).toUpperCase();
   }
@@ -309,5 +361,19 @@ export function monthBoundsUtc(year: number, monthZeroIndexed: number): { fromUt
   // America/Bogota is UTC-5 year-round (no DST).
   const fromUtcMillis = Date.UTC(year, monthZeroIndexed, 1, 5, 0, 0, 0);
   const toUtcMillis = Date.UTC(year, monthZeroIndexed + 1, 1, 4, 59, 59, 999);
+  return { fromUtcMillis, toUtcMillis };
+}
+
+export function bogotaStartOfDayUtc(dateStr: string): number {
+  return Date.parse(`${dateStr}T00:00:00.000-05:00`);
+}
+
+export function bogotaEndOfDayUtc(dateStr: string): number {
+  return Date.parse(`${dateStr}T23:59:59.999-05:00`);
+}
+
+export function taxYearBoundsUtc(taxYear: number): { fromUtcMillis: number; toUtcMillis: number } {
+  const fromUtcMillis = Date.UTC(taxYear, 0, 1, 5, 0, 0, 0);
+  const toUtcMillis = Date.UTC(taxYear + 1, 0, 1, 4, 59, 59, 999);
   return { fromUtcMillis, toUtcMillis };
 }

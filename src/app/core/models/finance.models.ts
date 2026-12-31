@@ -1,4 +1,4 @@
-export type BankCode = 'NEQUI' | 'NU' | 'CAJA_SOCIAL';
+export type BankCode = 'NEQUI' | 'NU' | 'CAJA_SOCIAL' | 'CASH';
 
 export type BankValidationStatus = 'VERIFIED' | 'PENDING_SAMPLES';
 
@@ -8,7 +8,7 @@ export type TransactionType = 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'REFUND' | 'AD
 
 export type TransactionStatus = 'PENDING' | 'CONFIRMED' | 'REVERSED' | 'REJECTED';
 
-export type AccountType = 'SAVINGS' | 'DEPOSIT' | 'CREDIT_CARD';
+export type AccountType = 'SAVINGS' | 'DEPOSIT' | 'CREDIT_CARD' | 'CASH';
 
 export type CategoryType = 'INCOME' | 'EXPENSE';
 
@@ -38,7 +38,7 @@ export interface CaptureHealthStatus {
 export interface ObfuscatedNotificationSample {
   id: string;
   packageName: string;
-  sourceType: 'BANK_APP' | 'SMS' | string;
+  sourceType: 'BANK_APP' | 'SMS' | 'WALLET' | string;
   bankHint: string | null;
   titleTemplate: string;
   textTemplate: string;
@@ -72,7 +72,7 @@ export interface ImportBackupResult {
 
 export interface PendingNotificationEvent {
   id: string;
-  bankCode: BankCode;
+  bankCode: BankCode | string;
   bankName: string;
   packageName: string;
   sourceIdentifier: string;
@@ -121,6 +121,13 @@ export interface CajaSocialSmsConfig {
   smsPackage: string;
   senders: string[];
   availableApps: SmsAppOption[];
+  formatValidated: boolean;
+}
+
+export interface GoogleWalletConfig {
+  enabled: boolean;
+  packageName: string;
+  installed: boolean;
   formatValidated: boolean;
 }
 
@@ -235,6 +242,8 @@ export interface TransactionFilters {
   toUtcMillis?: number;
   search?: string;
   includeArchivedAccounts?: boolean;
+  limit?: number;
+  offset?: number;
 }
 
 export interface CreateTransaction {
@@ -300,6 +309,43 @@ export interface DashboardSummary {
   expensesByCategory: CategoryExpenseBreakdown[];
 }
 
+export interface BankAnnualIncomeBreakdown {
+  bankCode: string;
+  bankName: string;
+  amountMinor: number;
+  transactionCount: number;
+}
+
+export interface AnnualIncomeTaxSummary {
+  taxYear: number;
+  declarationYear: number;
+  uvtVerified: boolean;
+  uvtValueMinor: number | null;
+  thresholdUvt: number;
+  thresholdMinor: number | null;
+  totalIncomeMinor: number;
+  remainingMinor: number | null;
+  progressPercent: number | null;
+  exceededReference: boolean;
+  confirmedIncomeCount: number;
+  pendingIncomeCount: number;
+  excludedTransfersMinor: number;
+  excludedRefundsAndAdjustmentsMinor: number;
+  bankSelfTransfersCreditMinor?: number;
+  estimatedBankConsignmentsMinor?: number;
+  bankConsignmentsRemainingMinor?: number | null;
+  bankConsignmentsProgressPercent?: number | null;
+  bankConsignmentsExceeded?: boolean;
+  creditCardConsumptionMinor?: number;
+  creditCardRefundsMinor?: number;
+  creditCardTransactionCount?: number;
+  creditCardRemainingMinor?: number | null;
+  creditCardProgressPercent?: number | null;
+  creditCardExceeded?: boolean;
+  normativeSource: string;
+  byBankBreakdown: BankAnnualIncomeBreakdown[];
+}
+
 export type RuleMatchType = 'EXACT' | 'CONTAINS' | 'REGEX';
 
 export interface ClassificationRule {
@@ -316,6 +362,15 @@ export interface CreateClassificationRule {
   matchType?: RuleMatchType;
   categoryId: string;
   priority?: number;
+}
+
+export interface UpdateClassificationRule {
+  id: string;
+  pattern?: string;
+  matchType?: RuleMatchType;
+  categoryId?: string;
+  priority?: number;
+  enabled?: boolean;
 }
 
 export interface SuggestedTransfer {
@@ -377,6 +432,10 @@ export interface ReconciliationPreview {
   pendingTransactionsCount: number;
   suggestedAdjustmentDirection: TransactionDirection | null;
   suggestedAdjustmentAmountMinor: number;
+  pendingAmountMinor?: number;
+  openPendingEventsCount?: number;
+  possibleDuplicateCount?: number;
+  explanation?: string;
 }
 
 export interface ReconciliationRecord {

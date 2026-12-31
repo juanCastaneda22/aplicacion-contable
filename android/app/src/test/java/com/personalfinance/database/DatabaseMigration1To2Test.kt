@@ -129,6 +129,46 @@ class DatabaseMigration1To2Test {
         assertNotEquals(hash1, hash2)
     }
 
+    @Test
+    fun `MIGRATION_2_3 adds status_date composite index non-destructively`() {
+        val executedSql = mutableListOf<String>()
+        val recordingDb = RecordingSupportSQLiteDatabase(executedSql)
+
+        assertEquals(2, DatabaseMigrations.MIGRATION_2_3.startVersion)
+        assertEquals(3, DatabaseMigrations.MIGRATION_2_3.endVersion)
+        assertTrue(DatabaseMigrations.ALL.contains(DatabaseMigrations.MIGRATION_2_3))
+
+        DatabaseMigrations.MIGRATION_2_3.migrate(recordingDb)
+
+        assertTrue(executedSql.none { it.contains("DROP ", ignoreCase = true) })
+        assertTrue(executedSql.none { it.contains("DELETE ", ignoreCase = true) })
+        assertTrue(
+            executedSql.any {
+                it.contains("CREATE INDEX IF NOT EXISTS `idx_transactions_status_date` ON `transactions` (`status`, `transaction_at`)")
+            },
+        )
+    }
+
+    @Test
+    fun `MIGRATION_3_4 seeds CASH bank row non-destructively`() {
+        val executedSql = mutableListOf<String>()
+        val recordingDb = RecordingSupportSQLiteDatabase(executedSql)
+
+        assertEquals(3, DatabaseMigrations.MIGRATION_3_4.startVersion)
+        assertEquals(4, DatabaseMigrations.MIGRATION_3_4.endVersion)
+        assertTrue(DatabaseMigrations.ALL.contains(DatabaseMigrations.MIGRATION_3_4))
+
+        DatabaseMigrations.MIGRATION_3_4.migrate(recordingDb)
+
+        assertTrue(executedSql.none { it.contains("DROP ", ignoreCase = true) })
+        assertTrue(executedSql.none { it.contains("DELETE ", ignoreCase = true) })
+        assertTrue(
+            executedSql.any {
+                it.contains("INSERT OR IGNORE INTO `banks` (`code`, `name`, `active`) VALUES ('CASH', 'Efectivo', 1)")
+            },
+        )
+    }
+
     private class RecordingSupportSQLiteDatabase(
         private val statements: MutableList<String>,
     ) : SupportSQLiteDatabase {

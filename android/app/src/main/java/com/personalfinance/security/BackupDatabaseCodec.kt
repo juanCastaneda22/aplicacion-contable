@@ -37,7 +37,7 @@ object BackupDatabaseCodec {
     ): ByteArray {
         val snapshot = JSONObject()
             .put("snapshotVersion", SNAPSHOT_VERSION)
-            .put("dbVersion", 2)
+            .put("dbVersion", 4)
             .put("exportedAtUtcMillis", nowUtcMillis)
             .put("banks", encodeBanks(database.bankDao().getAll()))
             .put("accounts", encodeAccounts(database.accountDao().getAll()))
@@ -95,6 +95,7 @@ object BackupDatabaseCodec {
         if (banks.isEmpty()) {
             throw BackupCryptoException("El respaldo no contiene bancos válidos.")
         }
+        val banksToRestore = ensureRequiredBanks(banks)
 
         database.runInTransaction {
             val sql = database.openHelper.writableDatabase
@@ -112,7 +113,7 @@ object BackupDatabaseCodec {
             sql.execSQL("DELETE FROM banks")
 
             // Insert parents before children.
-            database.bankDao().insertAll(banks)
+            database.bankDao().insertAll(banksToRestore)
             database.categoryDao().insertAll(categories)
             accounts.forEach { database.accountDao().insert(it) }
             transactions.forEach { database.transactionDao().insert(it) }
@@ -142,6 +143,13 @@ object BackupDatabaseCodec {
 
     private fun JSONObject.optNullableLong(key: String): Long? =
         if (!has(key) || isNull(key)) null else getLong(key)
+
+    internal fun ensureRequiredBanks(banks: List<BankEntity>): List<BankEntity> =
+        if (banks.none { it.code.equals("CASH", ignoreCase = true) }) {
+            banks + BankEntity(code = "CASH", name = "Efectivo", active = true)
+        } else {
+            banks
+        }
 
     private fun encodeBanks(items: List<BankEntity>) = JSONArray().apply {
         items.forEach { b ->

@@ -1,6 +1,8 @@
 import { PluginListenerHandle, WebPlugin, registerPlugin } from '@capacitor/core';
 import {
   Account,
+  AnnualIncomeTaxSummary,
+  BankAnnualIncomeBreakdown,
   BankCode,
   CajaSocialSmsConfig,
   CaptureHealthStatus,
@@ -15,6 +17,7 @@ import {
   DashboardFilters,
   DashboardSummary,
   ExportBackupResult,
+  GoogleWalletConfig,
   ImportBackupResult,
   ImportHistoryRecord,
   IntegrationStatus,
@@ -25,6 +28,7 @@ import {
   ReconciliationRecord,
   ResolvePendingNotificationInput,
   ResolvePendingNotificationResult,
+  RuleMatchType,
   SampleCaptureStatus,
   StatementImportInput,
   StatementImportPreview,
@@ -33,9 +37,10 @@ import {
   TransactionFilters,
   UpdateAccount,
   UpdateCategory,
+  UpdateClassificationRule,
   UpdateTransaction,
 } from '../models/finance.models';
-import { bogotaDateParts } from '../../shared/utils/format.utils';
+import { bankLabel, bogotaDateParts, taxYearBoundsUtc } from '../../shared/utils/format.utils';
 
 export interface FinanceBridgePlugin {
   getNotificationAccessStatus(): Promise<NotificationAccessStatus>;
@@ -59,6 +64,8 @@ export interface FinanceBridgePlugin {
     smsPackage: string;
     senders: string[];
   }): Promise<CajaSocialSmsConfig>;
+  getGoogleWalletConfig(): Promise<GoogleWalletConfig>;
+  setGoogleWalletConfig(input: { enabled: boolean }): Promise<GoogleWalletConfig>;
   resolvePendingNotificationEvent(
     input: ResolvePendingNotificationInput,
   ): Promise<ResolvePendingNotificationResult>;
@@ -74,6 +81,7 @@ export interface FinanceBridgePlugin {
   getCategories(options?: { type?: CategoryType }): Promise<{ categories: Category[] }>;
   createCategory(category: CreateCategory): Promise<Category>;
   updateCategory(category: UpdateCategory): Promise<Category>;
+  deleteCategory(options: { id: string }): Promise<{ ok: boolean }>;
 
   getTransactions(filters: TransactionFilters): Promise<{ transactions: Transaction[] }>;
   createTransaction(transaction: CreateTransaction): Promise<Transaction>;
@@ -81,9 +89,12 @@ export interface FinanceBridgePlugin {
   voidTransaction(options: { id: string }): Promise<Transaction>;
 
   getDashboard(filters: DashboardFilters): Promise<DashboardSummary>;
+  getAnnualIncomeTaxSummary(options?: { taxYear?: number }): Promise<AnnualIncomeTaxSummary>;
 
   getClassificationRules(): Promise<{ rules: ClassificationRule[] }>;
   createClassificationRule(input: CreateClassificationRule): Promise<ClassificationRule>;
+  updateClassificationRule(input: UpdateClassificationRule): Promise<ClassificationRule>;
+  deleteClassificationRule(options: { id: string }): Promise<{ ok: boolean }>;
 
   getSuggestedTransfers(): Promise<{ transfers: SuggestedTransfer[] }>;
   confirmTransfer(options: { id: string }): Promise<{ ok: boolean }>;
@@ -167,6 +178,12 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
       { packageName: 'com.google.android.apps.messaging', installed: false },
       { packageName: 'com.samsung.android.messaging', installed: false },
     ],
+    formatValidated: false,
+  };
+  private googleWalletConfig: GoogleWalletConfig = {
+    enabled: false,
+    packageName: 'com.google.android.apps.walletnfcrel',
+    installed: false,
     formatValidated: false,
   };
 
@@ -262,6 +279,18 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
       senders: input.senders.map((s) => s.trim()).filter((s) => s.length > 0),
     };
     return this.getCajaSocialSmsConfig();
+  }
+
+  async getGoogleWalletConfig(): Promise<GoogleWalletConfig> {
+    return { ...this.googleWalletConfig };
+  }
+
+  async setGoogleWalletConfig(input: { enabled: boolean }): Promise<GoogleWalletConfig> {
+    this.googleWalletConfig = {
+      ...this.googleWalletConfig,
+      enabled: Boolean(input.enabled),
+    };
+    return this.getGoogleWalletConfig();
   }
 
   async resolvePendingNotificationEvent(
@@ -476,12 +505,27 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
     return { ...updated };
   }
 
+  async deleteCategory(options: { id: string }): Promise<{ ok: boolean }> {
+    const idx = this.categories.findIndex((c) => c.id === options.id);
+    if (idx === -1) throw new Error('Category not found');
+    if (this.categories[idx].isSystem) {
+      throw new Error('No puedes eliminar una categoría base del sistema.');
+    }
+    if (this.transactions.some((t) => t.categoryId === options.id)) {
+      throw new Error('No puedes eliminar esta categoría porque tiene movimientos asociados.');
+    }
+    this.categories.splice(idx, 1);
+    this.rules = this.rules.filter((r) => r.categoryId !== options.id);
+    this.notifyListeners('transactionsChanged', {});
+    return { ok: true };
+  }
+
   async getTransactions(filters: TransactionFilters): Promise<{ transactions: Transaction[] }> {
     const accMap = new Map(this.accounts.map((a) => [a.id, a]));
     const catMap = new Map(this.categories.map((c) => [c.id, c]));
     const search = filters.search?.trim().toLowerCase();
 
-    const list = this.transactions
+    const filtered = this.transactions
       .filter((tx) => {
         const acc = accMap.get(tx.accountId);
         if (!filters.includeArchivedAccounts && acc?.archived) return false;
@@ -492,20 +536,33 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
         if (filters.status && tx.status !== filters.status) return false;
         if (filters.fromUtcMillis !== undefined && tx.transactionAt < filters.fromUtcMillis) return false;
         if (filters.toUtcMillis !== undefined && tx.transactionAt > filters.toUtcMillis) return false;
-        if (search && !tx.description.toLowerCase().includes(search)) return false;
+        if (search) {
+          const matchesDesc = tx.description.toLowerCase().includes(search);
+          const matchesRef = Boolean(tx.reference && tx.reference.toLowerCase().includes(search));
+          if (!matchesDesc && !matchesRef) return false;
+        }
         return true;
       })
-      .sort((a, b) => b.transactionAt - a.transactionAt)
-      .map((tx) => {
-        const acc = accMap.get(tx.accountId);
-        const cat = tx.categoryId ? catMap.get(tx.categoryId) : undefined;
-        return {
-          ...tx,
-          bankCode: acc?.bankCode ?? null,
-          accountName: acc?.name ?? null,
-          categoryName: cat?.name ?? null,
-        };
-      });
+      .sort((a, b) => b.transactionAt - a.transactionAt);
+
+    const offset = Math.max(0, filters.offset ?? 0);
+    const sliced =
+      filters.limit !== undefined && filters.limit > 0
+        ? filtered.slice(offset, offset + filters.limit)
+        : offset > 0
+          ? filtered.slice(offset)
+          : filtered;
+
+    const list = sliced.map((tx) => {
+      const acc = accMap.get(tx.accountId);
+      const cat = tx.categoryId ? catMap.get(tx.categoryId) : undefined;
+      return {
+        ...tx,
+        bankCode: acc?.bankCode ?? null,
+        accountName: acc?.name ?? null,
+        categoryName: cat?.name ?? null,
+      };
+    });
 
     return { transactions: list };
   }
@@ -658,21 +715,264 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
     };
   }
 
+  async getAnnualIncomeTaxSummary(options?: { taxYear?: number }): Promise<AnnualIncomeTaxSummary> {
+    const taxYear = options?.taxYear ?? 2026;
+    const OFFICIAL_UVT_MINOR: Record<number, number> = {
+      2025: 4_979_900,
+      2026: 5_237_400,
+      2027: 5_567_300,
+    };
+    const OFFICIAL_SOURCE: Record<number, string> = {
+      2025: 'Arts. 592, 593 y 594-3 E.T. · Resolución DIAN 000193 de 2024 (UVT 2025: $49.799)',
+      2026: 'Arts. 592, 593 y 594-3 E.T. · Resolución DIAN 000238 del 15-12-2025 (UVT 2026: $52.374)',
+      2027: 'Art. 594-3 E.T. · Resolución DIAN 000045 del 23-12-2026 (UVT 2027: $55.673)',
+    };
+    const { fromUtcMillis, toUtcMillis } = taxYearBoundsUtc(taxYear);
+    const accMap = new Map(this.accounts.map((a) => [a.id, a]));
+
+    const inYear = this.transactions.filter(
+      (tx) =>
+        tx.transactionAt >= fromUtcMillis &&
+        tx.transactionAt <= toUtcMillis &&
+        tx.currency === 'COP' &&
+        accMap.has(tx.accountId),
+    );
+
+    const isBankAccount = (accountId: string) => {
+      const acc = accMap.get(accountId);
+      return acc !== undefined && acc.type !== 'CASH' && acc.bankCode !== 'CASH';
+    };
+
+    const eligible = inYear.filter(
+      (tx) =>
+        tx.status === 'CONFIRMED' &&
+        tx.type === 'INCOME' &&
+        tx.direction === 'CREDIT' &&
+        isBankAccount(tx.accountId),
+    );
+    const excludedTransfersMinor = inYear
+      .filter(
+        (tx) =>
+          tx.status === 'CONFIRMED' &&
+          tx.type === 'TRANSFER' &&
+          tx.direction === 'CREDIT' &&
+          isBankAccount(tx.accountId),
+      )
+      .reduce((s, tx) => s + tx.amountMinor, 0);
+    const excludedRefundsAndAdjustmentsMinor = inYear
+      .filter(
+        (tx) =>
+          tx.status === 'CONFIRMED' &&
+          (tx.type === 'REFUND' || tx.type === 'ADJUSTMENT') &&
+          tx.direction === 'CREDIT' &&
+          isBankAccount(tx.accountId),
+      )
+      .reduce((s, tx) => s + tx.amountMinor, 0);
+
+    const bankCredits = inYear.filter(
+      (tx) => tx.status === 'CONFIRMED' && tx.direction === 'CREDIT' && isBankAccount(tx.accountId),
+    );
+    const bankSelfTransfersCreditMinor = excludedTransfersMinor;
+    const estimatedBankConsignmentsMinor = bankCredits.reduce((s, tx) => s + tx.amountMinor, 0);
+
+    const pendingIncomeCount = inYear.filter(
+      (tx) =>
+        tx.status === 'PENDING' &&
+        tx.type === 'INCOME' &&
+        tx.direction === 'CREDIT' &&
+        isBankAccount(tx.accountId),
+    ).length;
+
+    const totalIncomeMinor = eligible.reduce((s, tx) => s + tx.amountMinor, 0);
+    const bankBuckets = new Map<string, { amountMinor: number; count: number }>();
+    for (const tx of bankCredits) {
+      const code = accMap.get(tx.accountId)?.bankCode ?? 'OTHER';
+      const prev = bankBuckets.get(code) ?? { amountMinor: 0, count: 0 };
+      bankBuckets.set(code, { amountMinor: prev.amountMinor + tx.amountMinor, count: prev.count + 1 });
+    }
+    const byBankBreakdown: BankAnnualIncomeBreakdown[] = [...bankBuckets.entries()]
+      .map(([bankCode, info]) => ({
+        bankCode,
+        bankName: bankLabel(bankCode),
+        amountMinor: info.amountMinor,
+        transactionCount: info.count,
+      }))
+      .sort((a, b) => b.amountMinor - a.amountMinor);
+
+    const uvtValueMinor = OFFICIAL_UVT_MINOR[taxYear] ?? null;
+    const thresholdUvt = 1400;
+    const thresholdMinor = uvtValueMinor !== null ? uvtValueMinor * thresholdUvt : null;
+    const remainingMinor = thresholdMinor !== null ? Math.max(0, thresholdMinor - totalIncomeMinor) : null;
+    const progressPercent =
+      thresholdMinor !== null && thresholdMinor > 0 ? (totalIncomeMinor * 100) / thresholdMinor : null;
+    const exceededReference = thresholdMinor !== null && totalIncomeMinor >= thresholdMinor;
+
+    const bankConsignmentsRemainingMinor =
+      thresholdMinor !== null ? Math.max(0, thresholdMinor - estimatedBankConsignmentsMinor) : null;
+    const bankConsignmentsProgressPercent =
+      thresholdMinor !== null && thresholdMinor > 0
+        ? (estimatedBankConsignmentsMinor * 100) / thresholdMinor
+        : null;
+    const bankConsignmentsExceeded =
+      thresholdMinor !== null && estimatedBankConsignmentsMinor >= thresholdMinor;
+
+    const isCreditCardAccount = (accountId: string) => {
+      const acc = accMap.get(accountId);
+      return acc !== undefined && acc.type === 'CREDIT_CARD';
+    };
+    const ccPurchases = inYear.filter(
+      (tx) =>
+        tx.status === 'CONFIRMED' &&
+        tx.type === 'EXPENSE' &&
+        tx.direction === 'DEBIT' &&
+        isCreditCardAccount(tx.accountId),
+    );
+    const grossCcPurchasesMinor = ccPurchases.reduce((s, tx) => s + tx.amountMinor, 0);
+    const creditCardTransactionCount = ccPurchases.length;
+    const creditCardRefundsMinor = inYear
+      .filter(
+        (tx) =>
+          tx.status === 'CONFIRMED' &&
+          tx.type === 'REFUND' &&
+          tx.direction === 'CREDIT' &&
+          isCreditCardAccount(tx.accountId),
+      )
+      .reduce((s, tx) => s + tx.amountMinor, 0);
+    const creditCardConsumptionMinor = Math.max(0, grossCcPurchasesMinor - creditCardRefundsMinor);
+    const creditCardRemainingMinor =
+      thresholdMinor !== null ? Math.max(0, thresholdMinor - creditCardConsumptionMinor) : null;
+    const creditCardProgressPercent =
+      thresholdMinor !== null && thresholdMinor > 0
+        ? (creditCardConsumptionMinor * 100) / thresholdMinor
+        : null;
+    const creditCardExceeded =
+      thresholdMinor !== null && creditCardConsumptionMinor >= thresholdMinor;
+
+    return {
+      taxYear,
+      declarationYear: taxYear + 1,
+      uvtVerified: uvtValueMinor !== null,
+      uvtValueMinor,
+      thresholdUvt,
+      thresholdMinor,
+      totalIncomeMinor,
+      remainingMinor,
+      progressPercent,
+      exceededReference,
+      confirmedIncomeCount: eligible.length,
+      pendingIncomeCount,
+      excludedTransfersMinor,
+      excludedRefundsAndAdjustmentsMinor,
+      bankSelfTransfersCreditMinor,
+      estimatedBankConsignmentsMinor,
+      bankConsignmentsRemainingMinor,
+      bankConsignmentsProgressPercent,
+      bankConsignmentsExceeded,
+      creditCardConsumptionMinor,
+      creditCardRefundsMinor,
+      creditCardTransactionCount,
+      creditCardRemainingMinor,
+      creditCardProgressPercent,
+      creditCardExceeded,
+      normativeSource:
+        OFFICIAL_SOURCE[taxYear] ??
+        'Arts. 592, 593 y 594-3 E.T. (UVT oficial pendiente de resolución definitiva DIAN)',
+      byBankBreakdown,
+    };
+  }
+
   async getClassificationRules(): Promise<{ rules: ClassificationRule[] }> {
     return { rules: [...this.rules].sort((a, b) => b.priority - a.priority) };
   }
 
   async createClassificationRule(input: CreateClassificationRule): Promise<ClassificationRule> {
+    const cleanPattern = input.pattern.trim();
+    if (!cleanPattern) throw new Error('Ingresa un texto o patrón para la regla.');
+    const matchType: RuleMatchType = input.matchType ?? 'CONTAINS';
+    const priority = input.priority ?? 95;
+    if (priority < 1 || priority > 1000) throw new Error('La prioridad debe estar entre 1 y 1000.');
+    if (!this.categories.some((c) => c.id === input.categoryId)) {
+      throw new Error('Categoría no encontrada.');
+    }
+    this.validateRulePatternAndConflicts(cleanPattern, matchType);
+
     const rule: ClassificationRule = {
       id: makeId(),
-      pattern: input.pattern.trim(),
-      matchType: input.matchType ?? 'CONTAINS',
+      pattern: cleanPattern,
+      matchType,
       categoryId: input.categoryId,
-      priority: input.priority ?? 95,
+      priority,
       enabled: true,
     };
     this.rules.push(rule);
-    return rule;
+    this.notifyListeners('transactionsChanged', {});
+    return { ...rule };
+  }
+
+  async updateClassificationRule(input: UpdateClassificationRule): Promise<ClassificationRule> {
+    const idx = this.rules.findIndex((r) => r.id === input.id);
+    if (idx === -1) throw new Error('Regla no encontrada.');
+    const current = this.rules[idx];
+    const nextPattern = input.pattern !== undefined ? input.pattern.trim() : current.pattern;
+    if (!nextPattern) throw new Error('Ingresa un texto o patrón para la regla.');
+    const nextMatchType = input.matchType ?? current.matchType;
+    const nextCategoryId = input.categoryId ?? current.categoryId;
+    if (!this.categories.some((c) => c.id === nextCategoryId)) {
+      throw new Error('Categoría no encontrada.');
+    }
+    const nextPriority = input.priority ?? current.priority;
+    if (nextPriority < 1 || nextPriority > 1000) throw new Error('La prioridad debe estar entre 1 y 1000.');
+    const nextEnabled = input.enabled ?? current.enabled;
+    this.validateRulePatternAndConflicts(nextPattern, nextMatchType, current.id);
+
+    const updated: ClassificationRule = {
+      ...current,
+      pattern: nextPattern,
+      matchType: nextMatchType,
+      categoryId: nextCategoryId,
+      priority: nextPriority,
+      enabled: nextEnabled,
+    };
+    this.rules[idx] = updated;
+    this.notifyListeners('transactionsChanged', {});
+    return { ...updated };
+  }
+
+  async deleteClassificationRule(options: { id: string }): Promise<{ ok: boolean }> {
+    const idx = this.rules.findIndex((r) => r.id === options.id);
+    if (idx === -1) throw new Error('Regla no encontrada.');
+    this.rules.splice(idx, 1);
+    this.notifyListeners('transactionsChanged', {});
+    return { ok: true };
+  }
+
+  private validateRulePatternAndConflicts(
+    cleanPattern: string,
+    matchType: RuleMatchType,
+    excludeId?: string,
+  ): void {
+    if (matchType === 'REGEX') {
+      try {
+        new RegExp(cleanPattern, 'i');
+      } catch {
+        throw new Error('La expresión regular no es válida.');
+      }
+    }
+    const normKey = (p: string, mt: RuleMatchType) =>
+      mt === 'REGEX'
+        ? p.trim()
+        : p
+            .trim()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+    const target = normKey(cleanPattern, matchType);
+    const conflict = this.rules.some(
+      (r) => r.id !== excludeId && r.matchType === matchType && normKey(r.pattern, matchType) === target,
+    );
+    if (conflict) {
+      throw new Error('Ya existe una regla con ese mismo patrón y tipo de coincidencia.');
+    }
   }
 
   async getSuggestedTransfers(): Promise<{ transfers: SuggestedTransfer[] }> {
@@ -756,8 +1056,73 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
     if (!acc) throw new Error('Account not found');
     const calculated = this.computeBalance(acc);
     const diff = input.realBalanceMinor - calculated;
+    const pendingTxs = this.transactions.filter(
+      (t) => t.accountId === acc.id && t.status === 'PENDING' && t.transactionAt >= acc.cutoffDate,
+    );
     const pendingCount = this.transactions.filter((t) => t.accountId === acc.id && t.status === 'PENDING').length;
+    const pendingAmountMinor = pendingTxs.reduce((sum, tx) => {
+      if (acc.type === 'CREDIT_CARD') {
+        return sum + (tx.direction === 'DEBIT' ? tx.amountMinor : -tx.amountMinor);
+      }
+      return sum + (tx.direction === 'CREDIT' ? tx.amountMinor : -tx.amountMinor);
+    }, 0);
+    const openPendingEventsCount = this.pendingEvents.filter(
+      (ev) =>
+        ev.status === 'PENDING' &&
+        (ev.suggestedAccountId === acc.id || (!ev.suggestedAccountId && ev.bankCode === acc.bankCode)),
+    ).length;
+
+    const confirmedAfterCutoff = this.transactions
+      .filter((t) => t.accountId === acc.id && t.status === 'CONFIRMED' && t.transactionAt >= acc.cutoffDate)
+      .sort((a, b) => a.transactionAt - b.transactionAt);
+    let possibleDuplicateCount = 0;
+    const dayMs = 24 * 60 * 60 * 1000;
+    for (let i = 0; i < confirmedAfterCutoff.length; i++) {
+      const a = confirmedAfterCutoff[i];
+      const hasDup = confirmedAfterCutoff
+        .slice(i + 1)
+        .some(
+          (b) =>
+            b.transactionAt - a.transactionAt <= dayMs &&
+            b.amountMinor === a.amountMinor &&
+            b.direction === a.direction,
+        );
+      if (hasDup) possibleDuplicateCount++;
+    }
+
     const direction = diff === 0 ? null : acc.type === 'CREDIT_CARD' ? (diff > 0 ? 'DEBIT' : 'CREDIT') : diff > 0 ? 'CREDIT' : 'DEBIT';
+    const notes: string[] = [];
+    if (diff === 0) {
+      notes.push('El saldo registrado coincide exactamente con el saldo real consultado.');
+    } else {
+      if (acc.type === 'CREDIT_CARD') {
+        notes.push(
+          diff > 0
+            ? 'La deuda real es mayor que la registrada: pueden faltar compras, cuotas, intereses o comisiones.'
+            : 'La deuda real es menor que la registrada: revisa pagos, abonos o devoluciones sin registrar, o posibles compras duplicadas.',
+        );
+      } else {
+        notes.push(
+          diff > 0
+            ? 'El saldo real es mayor que el registrado: pueden faltar ingresos/rendimientos o existir gastos duplicados.'
+            : 'El saldo real es menor que el registrado: pueden faltar gastos, retiros, comisiones o el 4x1000.',
+        );
+      }
+      if (pendingCount > 0 && pendingAmountMinor === diff) {
+        notes.push('Los movimientos pendientes de esta cuenta explican exactamente la diferencia.');
+      } else if (pendingCount > 0) {
+        notes.push(`Revisa primero los ${pendingCount} movimiento(s) en estado Pendiente antes de crear un ajuste.`);
+      }
+      if (openPendingEventsCount > 0) {
+        notes.push(`Tienes ${openPendingEventsCount} aviso(s) por confirmar en la bandeja de Pendientes.`);
+      }
+      if (possibleDuplicateCount > 0) {
+        notes.push(
+          `Se detectaron ${possibleDuplicateCount} movimiento(s) con mismo monto y sentido en menos de 24 horas (posible duplicado).`,
+        );
+      }
+    }
+
     return {
       accountId: acc.id,
       accountName: acc.name,
@@ -767,6 +1132,10 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
       pendingTransactionsCount: pendingCount,
       suggestedAdjustmentDirection: direction,
       suggestedAdjustmentAmountMinor: Math.abs(diff),
+      pendingAmountMinor,
+      openPendingEventsCount,
+      possibleDuplicateCount,
+      explanation: notes.join(' '),
     };
   }
 

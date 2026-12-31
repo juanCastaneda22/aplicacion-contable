@@ -29,9 +29,11 @@ import com.personalfinance.importers.StatementImportPreview
 import com.personalfinance.importers.StatementImportService
 import com.personalfinance.integrations.NormalizedMovement
 import com.personalfinance.integrations.ParserResult
+import com.personalfinance.integrations.wallet.GoogleWalletParseResult
 import com.personalfinance.notifications.BankCode
 import com.personalfinance.notifications.ProcessingOutcome
 import java.util.UUID
+import kotlin.math.abs
 
 data class PendingNotificationEventView(
     val id: String,
@@ -125,13 +127,11 @@ class AutomationRepository(
         priority: Int = 95,
     ): ClassificationRuleRecord {
         val cleanPattern = pattern.trim()
-        require(cleanPattern.isNotEmpty()) { "pattern is required" }
-        require(database.categoryDao().getById(categoryId) != null) { "Category not found: $categoryId" }
-        if (matchType == RuleMatchType.REGEX) {
-            runCatching { Regex(cleanPattern) }.getOrElse {
-                throw IllegalArgumentException("Invalid regex pattern")
-            }
-        }
+        require(cleanPattern.isNotEmpty()) { "Ingresa un texto o patrón para la regla." }
+        require(priority in 1..1_000) { "La prioridad debe estar entre 1 y 1000." }
+        require(database.categoryDao().getById(categoryId) != null) { "Categoría no encontrada: $categoryId" }
+        validateRulePatternAndConflicts(cleanPattern, matchType, excludeRuleId = null)
+
         val now = clockUtcMillis()
         val entity = ClassificationRuleEntity(
             id = UUID.randomUUID().toString(),
@@ -145,6 +145,81 @@ class AutomationRepository(
         )
         database.classificationRuleDao().insert(entity)
         return ClassificationRuleRecord(entity.id, entity.pattern, matchType, entity.categoryId, entity.priority, true)
+    }
+
+    fun updateClassificationRule(
+        id: String,
+        pattern: String? = null,
+        matchType: RuleMatchType? = null,
+        categoryId: String? = null,
+        priority: Int? = null,
+        enabled: Boolean? = null,
+    ): ClassificationRuleRecord {
+        val existing = database.classificationRuleDao().getById(id)
+            ?: throw NoSuchElementException("Regla no encontrada: $id")
+        val nextPattern = pattern?.trim()?.also {
+            require(it.isNotEmpty()) { "Ingresa un texto o patrón para la regla." }
+        } ?: existing.pattern
+        val nextMatchType = matchType ?: RuleMatchType.valueOf(existing.matchType)
+        val nextCategoryId = categoryId?.trim()?.also {
+            require(database.categoryDao().getById(it) != null) { "Categoría no encontrada: $it" }
+        } ?: existing.categoryId
+        val nextPriority = priority?.also {
+            require(it in 1..1_000) { "La prioridad debe estar entre 1 y 1000." }
+        } ?: existing.priority
+        val nextEnabled = enabled ?: existing.enabled
+
+        validateRulePatternAndConflicts(nextPattern, nextMatchType, excludeRuleId = existing.id)
+
+        val updated = existing.copy(
+            pattern = nextPattern,
+            matchType = nextMatchType.name,
+            categoryId = nextCategoryId,
+            priority = nextPriority,
+            enabled = nextEnabled,
+            updatedAt = clockUtcMillis(),
+        )
+        database.classificationRuleDao().update(updated)
+        return ClassificationRuleRecord(
+            id = updated.id,
+            pattern = updated.pattern,
+            matchType = nextMatchType,
+            categoryId = updated.categoryId,
+            priority = updated.priority,
+            enabled = updated.enabled,
+        )
+    }
+
+    fun deleteClassificationRule(id: String) {
+        val deleted = database.classificationRuleDao().deleteById(id)
+        if (deleted == 0) {
+            throw NoSuchElementException("Regla no encontrada: $id")
+        }
+    }
+
+    private fun validateRulePatternAndConflicts(
+        cleanPattern: String,
+        matchType: RuleMatchType,
+        excludeRuleId: String?,
+    ) {
+        if (matchType == RuleMatchType.REGEX) {
+            runCatching { Regex(cleanPattern, RegexOption.IGNORE_CASE) }.getOrElse {
+                throw IllegalArgumentException("La expresión regular no es válida.")
+            }
+        }
+        val normalizedTarget = normalizeRuleKey(cleanPattern, matchType)
+        val conflict = database.classificationRuleDao().getAll().any { other ->
+            other.id != excludeRuleId &&
+                other.matchType == matchType.name &&
+                normalizeRuleKey(other.pattern, matchType) == normalizedTarget
+        }
+        require(!conflict) { "Ya existe una regla con ese mismo patrón y tipo de coincidencia." }
+    }
+
+    private fun normalizeRuleKey(pattern: String, matchType: RuleMatchType): String {
+        if (matchType == RuleMatchType.REGEX) return pattern.trim()
+        val decomposed = java.text.Normalizer.normalize(pattern.trim(), java.text.Normalizer.Form.NFD)
+        return Regex("\\p{InCombiningDiacriticalMarks}+").replace(decomposed, "").lowercase()
     }
 
     fun ingestNotificationMovement(
@@ -427,6 +502,194 @@ class AutomationRepository(
         return PendingEventRecordResult.Inserted(entity.toView(senderNameOverride = pending.senderName, selfTransferOverride = possibleSelfTransfer))
     }
 
+    /**
+     * Records a Google Wallet payment candidate into the encrypted pending review inbox.
+     *
+     * Invariants:
+     * - Never auto-confirms or modifies account balances.
+     * - Exact source deduplication across `pending_notification_events` and `transaction_sources`.
+     * - Cross-source deduplication (±5 minutes = 300,000 ms) against existing non-reversed/non-rejected
+     *   DEBIT transactions or non-dismissed pending notification events of the same amount.
+     * - Pre-selects [PendingNotificationEventEntity.suggestedAccountId] ONLY when the user has
+     *   exactly 1 active [AccountType.CREDIT_CARD] account; otherwise leaves it `null` (`ACCOUNT` missing).
+     */
+    fun recordGoogleWalletPendingEvent(
+        packageName: String,
+        postedAtUtcMillis: Long,
+        pending: GoogleWalletParseResult.PendingReview,
+    ): PendingEventRecordResult {
+        val sourceIdentifier = pending.sourceIdentifier
+        val summary = pending.redactedSummary.ifBlank { "Pago Google Wallet" }
+        val contentHash = Sha256Hasher.sha256Hex(
+            "$GOOGLE_WALLET_BANK_CODE|$sourceIdentifier|$postedAtUtcMillis|$summary|" +
+                "${pending.detectedDirection.name}|${pending.detectedAmountMinor}",
+        )
+
+        // 1. Exact source deduplication against pending_notification_events & transaction_sources.
+        val existingByHash = database.pendingNotificationEventDao().getBySourceAndHash(sourceIdentifier, contentHash)
+        if (existingByHash != null) {
+            return PendingEventRecordResult.AlreadyExists(existingByHash.toView())
+        }
+        val allPendingEvents = database.pendingNotificationEventDao().getAll()
+        val existingBySource = allPendingEvents.firstOrNull { it.sourceIdentifier == sourceIdentifier }
+        if (existingBySource != null) {
+            return PendingEventRecordResult.AlreadyExists(existingBySource.toView())
+        }
+        val existingTxSource = database.transactionSourceDao().findByOrigin("NOTIFICATION_ASSISTED", sourceIdentifier)
+            ?: database.transactionSourceDao().findByOrigin(GOOGLE_WALLET_BANK_CODE, sourceIdentifier)
+            ?: database.transactionSourceDao().findByPayloadHash(contentHash)
+            ?: database.transactionSourceDao().getAll().firstOrNull {
+                it.sourceIdentifier == sourceIdentifier || it.sourceIdentifier.startsWith("$sourceIdentifier#")
+            }
+        if (existingTxSource != null) {
+            val matchedTx = database.transactionDao().getById(existingTxSource.transactionId)
+            return PendingEventRecordResult.AlreadyExists(
+                buildGoogleWalletDuplicateView(
+                    id = "dup-src-${existingTxSource.transactionId}",
+                    packageName = packageName,
+                    sourceIdentifier = sourceIdentifier,
+                    amountMinor = matchedTx?.amountMinor ?: pending.detectedAmountMinor,
+                    accountId = matchedTx?.accountId,
+                    categoryId = matchedTx?.categoryId,
+                    productHint = pending.productHint,
+                    summary = matchedTx?.description ?: summary,
+                    reference = matchedTx?.reference ?: pending.reference,
+                    resolvedTransactionId = existingTxSource.transactionId,
+                    postedAtUtcMillis = matchedTx?.transactionAt ?: postedAtUtcMillis,
+                ),
+            )
+        }
+
+        // 2. Cross-source deduplication (±5 minutes = 300,000 ms) against bank transactions & pending events.
+        val amountMinor = pending.detectedAmountMinor
+        if (amountMinor > 0L) {
+            val fromMs = postedAtUtcMillis - GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS
+            val toMs = postedAtUtcMillis + GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS
+            val allAccountIds = database.accountDao().getAll().map { it.id }
+            val matchingTx = if (allAccountIds.isNotEmpty()) {
+                database.transactionDao()
+                    .findPotentialDuplicates(
+                        accountIds = allAccountIds,
+                        amountMinor = amountMinor,
+                        fromUtcMillis = fromMs,
+                        toUtcMillis = toMs,
+                        reference = null,
+                    )
+                    .firstOrNull { tx ->
+                        (tx.status == TransactionStatus.CONFIRMED.name || tx.status == TransactionStatus.PENDING.name) &&
+                            tx.direction == TransactionDirection.DEBIT.name &&
+                            abs(tx.transactionAt - postedAtUtcMillis) <= GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS
+                    }
+            } else {
+                null
+            }
+            if (matchingTx != null) {
+                return PendingEventRecordResult.AlreadyExists(
+                    buildGoogleWalletDuplicateView(
+                        id = "dup-tx-${matchingTx.id}",
+                        packageName = packageName,
+                        sourceIdentifier = "dup:${matchingTx.id}",
+                        amountMinor = matchingTx.amountMinor,
+                        accountId = matchingTx.accountId,
+                        categoryId = matchingTx.categoryId,
+                        productHint = pending.productHint,
+                        summary = matchingTx.description,
+                        reference = matchingTx.reference,
+                        resolvedTransactionId = matchingTx.id,
+                        postedAtUtcMillis = matchingTx.transactionAt,
+                    ),
+                )
+            }
+
+            val matchingPending = allPendingEvents.firstOrNull { ev ->
+                ev.status != "DISMISSED" &&
+                    ev.detectedAmountMinor == amountMinor &&
+                    abs(ev.postedAtUtcMillis - postedAtUtcMillis) <= GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS
+            }
+            if (matchingPending != null) {
+                return PendingEventRecordResult.AlreadyExists(matchingPending.toView())
+            }
+        }
+
+        // 3. Smart Credit Card suggestion: pre-fill ONLY when exactly 1 active CREDIT_CARD exists.
+        val activeCreditCards = database.accountDao().getActive()
+            .filter { it.productType == AccountType.CREDIT_CARD.name }
+        val suggestedAccountId = if (activeCreditCards.size == 1) activeCreditCards.first().id else null
+
+        // 4. Automatic category suggestion via user & system classification rules.
+        val suggestedCategoryId = ClassificationEngine().classify(summary, getClassificationRules())
+
+        val id = UUID.randomUUID().toString()
+        val now = clockUtcMillis()
+        val notifId = ((id.hashCode() and 0x7FFFFFFF) % 900_000) + 10_000
+        val entity = PendingNotificationEventEntity(
+            id = id,
+            bankCode = GOOGLE_WALLET_BANK_CODE,
+            packageName = packageName,
+            sourceIdentifier = sourceIdentifier,
+            contentHash = contentHash,
+            detectedDirection = pending.detectedDirection.name,
+            detectedType = pending.detectedType.name,
+            detectedAmountMinor = amountMinor,
+            suggestedAccountId = suggestedAccountId,
+            suggestedCategoryId = suggestedCategoryId,
+            productHint = pending.productHint,
+            redactedSummary = summary,
+            reference = pending.reference,
+            reason = pending.reason,
+            status = "PENDING",
+            resolvedTransactionId = null,
+            notificationId = notifId,
+            postedAtUtcMillis = postedAtUtcMillis,
+            createdAt = now,
+            updatedAt = now,
+        )
+
+        val rowId = database.pendingNotificationEventDao().insert(entity)
+        if (rowId == -1L) {
+            val race = database.pendingNotificationEventDao().getBySourceAndHash(sourceIdentifier, contentHash)
+                ?: entity
+            return PendingEventRecordResult.AlreadyExists(race.toView())
+        }
+        return PendingEventRecordResult.Inserted(entity.toView())
+    }
+
+    private fun buildGoogleWalletDuplicateView(
+        id: String,
+        packageName: String,
+        sourceIdentifier: String,
+        amountMinor: Long,
+        accountId: String?,
+        categoryId: String?,
+        productHint: String?,
+        summary: String,
+        reference: String?,
+        resolvedTransactionId: String?,
+        postedAtUtcMillis: Long,
+    ): PendingNotificationEventView =
+        PendingNotificationEventEntity(
+            id = id,
+            bankCode = GOOGLE_WALLET_BANK_CODE,
+            packageName = packageName,
+            sourceIdentifier = sourceIdentifier,
+            contentHash = "",
+            detectedDirection = TransactionDirection.DEBIT.name,
+            detectedType = TransactionType.EXPENSE.name,
+            detectedAmountMinor = amountMinor,
+            suggestedAccountId = accountId,
+            suggestedCategoryId = categoryId,
+            productHint = productHint,
+            redactedSummary = summary,
+            reference = reference,
+            reason = "DUPLICATE",
+            status = "RESOLVED",
+            resolvedTransactionId = resolvedTransactionId,
+            notificationId = 0,
+            postedAtUtcMillis = postedAtUtcMillis,
+            createdAt = postedAtUtcMillis,
+            updatedAt = postedAtUtcMillis,
+        ).toView()
+
     fun getPendingNotificationEvents(): List<PendingNotificationEventView> =
         database.pendingNotificationEventDao().getPending().map { it.toView() }
 
@@ -459,12 +722,23 @@ class AutomationRepository(
         val current = database.pendingNotificationEventDao().getById(eventId) ?: return null
         if (current.status != "PENDING") return null
 
+        val isGoogleWallet = current.bankCode.equals(GOOGLE_WALLET_BANK_CODE, ignoreCase = true)
         val bankAccounts = activeAccountRecordsForBank(current.bankCode)
-        val suggestedAccountId = current.suggestedAccountId
-            ?.takeIf { id -> bankAccounts.any { it.id == id } }
-            ?: resolveTargetAccountId(bankAccounts, current.productHint)
+        val suggestedAccountId = if (isGoogleWallet) {
+            current.suggestedAccountId
+                ?.takeIf { id -> database.accountDao().getById(id)?.status == "ACTIVE" }
+                ?: database.accountDao().getActive()
+                    .filter { it.productType == AccountType.CREDIT_CARD.name }
+                    .singleOrNull()
+                    ?.id
+        } else {
+            current.suggestedAccountId
+                ?.takeIf { id -> bankAccounts.any { it.id == id } }
+                ?: resolveTargetAccountId(bankAccounts, current.productHint)
+        }
 
         val nextReason = when {
+            isGoogleWallet -> current.reason
             suggestedAccountId == null && bankAccounts.isEmpty() -> "ACCOUNT_NOT_MAPPED"
             suggestedAccountId == null -> "MULTIPLE_ACCOUNTS"
             current.detectedDirection == null -> "UNVALIDATED_FORMAT"
@@ -513,20 +787,43 @@ class AutomationRepository(
 
         val isReceiptImage = current.reason.equals("RECEIPT_IMAGE_REVIEW", ignoreCase = true) ||
             current.sourceIdentifier.startsWith("receipt:")
+        val isGoogleWallet = current.bankCode.equals(GOOGLE_WALLET_BANK_CODE, ignoreCase = true) ||
+            current.reason.equals("GOOGLE_WALLET_REVIEW", ignoreCase = true) ||
+            current.sourceIdentifier.startsWith("gwallet:")
+        val allowAnyBankAccount = isReceiptImage || isGoogleWallet ||
+            current.bankCode.equals("OTHER", ignoreCase = true)
+
         val bankAccounts = activeAccountRecordsForBank(current.bankCode)
         val resolvedAccountId = accountId?.takeIf { it.isNotBlank() }
-            ?: current.suggestedAccountId?.takeIf { id -> bankAccounts.any { it.id == id } }
-            ?: resolveTargetAccountId(bankAccounts, current.productHint)
+            ?: current.suggestedAccountId?.takeIf { id ->
+                if (allowAnyBankAccount) {
+                    database.accountDao().getById(id)?.status == "ACTIVE"
+                } else {
+                    bankAccounts.any { it.id == id }
+                }
+            }
+            ?: if (isGoogleWallet) {
+                database.accountDao().getActive()
+                    .filter { it.productType == AccountType.CREDIT_CARD.name }
+                    .singleOrNull()
+                    ?.id
+            } else {
+                resolveTargetAccountId(bankAccounts, current.productHint)
+            }
 
         val validAccount = resolvedAccountId
             ?.let { database.accountDao().getById(it) }
             ?.takeIf {
                 it.status == "ACTIVE" &&
-                    (isReceiptImage || current.bankCode.equals("OTHER", ignoreCase = true) ||
-                        it.bankCode.equals(current.bankCode, ignoreCase = true))
+                    (allowAnyBankAccount || it.bankCode.equals(current.bankCode, ignoreCase = true))
             }
         if (!accountId.isNullOrBlank() && validAccount == null) {
-            return PendingResolutionResult.InvalidInput("Selecciona una cuenta activa de ${BankCode.fromCode(current.bankCode)?.displayName ?: current.bankCode}")
+            val errorMsg = if (allowAnyBankAccount) {
+                "Selecciona una cuenta activa"
+            } else {
+                "Selecciona una cuenta activa de ${displayBankName(current.bankCode)}"
+            }
+            return PendingResolutionResult.InvalidInput(errorMsg)
         }
         val finalAccountId = validAccount?.id
 
@@ -681,6 +978,20 @@ class AutomationRepository(
             .firstOrNull { ev -> direction == null || ev.detectedDirection == direction.name }
         if (matchingPending != null) return matchingPending
 
+        // Cross-source check against an already-captured Google Wallet tap within ±5 minutes.
+        if (direction == null || direction == TransactionDirection.DEBIT) {
+            val matchingWalletPending = database.pendingNotificationEventDao()
+                .findPendingDuplicates(
+                    bankCode = GOOGLE_WALLET_BANK_CODE,
+                    amountMinor = amountMinor,
+                    fromUtcMillis = postedAtUtcMillis - GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS,
+                    toUtcMillis = postedAtUtcMillis + GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS,
+                    reference = null,
+                )
+                .firstOrNull { ev -> abs(ev.postedAtUtcMillis - postedAtUtcMillis) <= GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS }
+            if (matchingWalletPending != null) return matchingWalletPending
+        }
+
         // Indexed lookup across persisted transactions for this bank (avoids loading all accounts/txs).
         val bankAccountIds = database.accountDao().getAll()
             .filter { it.bankCode.equals(bankCode.name, ignoreCase = true) }
@@ -787,7 +1098,7 @@ class AutomationRepository(
         return PendingNotificationEventView(
             id = id,
             bankCode = bankCode,
-            bankName = bank?.displayName ?: bankCode,
+            bankName = bank?.displayName ?: displayBankName(bankCode),
             packageName = packageName,
             sourceIdentifier = sourceIdentifier,
             detectedDirection = detectedDirection,
@@ -1053,7 +1364,13 @@ class AutomationRepository(
             .firstOrNull { it.id == accountId }
             ?: throw NoSuchElementException("Account not found: $accountId")
         val txs = financeRepository.getTransactions(TransactionQuery(accountId = accountId, includeArchivedAccounts = true))
-        return reconciliationService.preview(account, txs, realBalanceMinor)
+        val openPendingEventsCount = database.pendingNotificationEventDao()
+            .getPending()
+            .count { ev ->
+                ev.suggestedAccountId == accountId ||
+                    (ev.suggestedAccountId == null && ev.bankCode.equals(account.bankCode, ignoreCase = true))
+            }
+        return reconciliationService.preview(account, txs, realBalanceMinor, openPendingEventsCount)
     }
 
     fun confirmReconciliation(
@@ -1171,6 +1488,33 @@ class AutomationRepository(
     }
 
     companion object {
+        const val GOOGLE_WALLET_BANK_CODE = "GOOGLE_WALLET"
+        const val GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS = 300_000L
+
+        fun displayBankName(code: String): String =
+            BankCode.fromCode(code)?.displayName ?: when (code.trim().uppercase()) {
+                "GOOGLE_WALLET" -> "Google Wallet"
+                "OTHER" -> "Banco no identificado"
+                "BANCOLOMBIA" -> "Bancolombia"
+                "DAVIPLATA" -> "Daviplata"
+                "DAVIVIENDA" -> "Davivienda"
+                "BBVA" -> "BBVA"
+                "BANCO_DE_BOGOTA" -> "Banco de Bogotá"
+                "BANCO_OCCIDENTE" -> "Banco de Occidente"
+                "BANCO_POPULAR" -> "Banco Popular"
+                "AV_VILLAS" -> "Banco AV Villas"
+                "SCOTIABANK" -> "Scotiabank Colpatria"
+                "LULO" -> "Lulo Bank"
+                "FALABELLA" -> "Banco Falabella"
+                "ITAU" -> "Itaú"
+                "BANCO_AGRARIO" -> "Banco Agrario"
+                "RAPPIPAY" -> "RappiPay"
+                "MOVII" -> "Movii"
+                "DALE" -> "dale!"
+                "UALA" -> "Ualá"
+                "BRE_B" -> "Bre-B"
+                else -> code
+            }
         /**
          * Resolves a unique active account for a bank using an optional [productHint]
          * (e.g. CREDIT_CARD, SAVINGS, DEPOSIT). Never picks an arbitrary account when

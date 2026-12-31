@@ -25,6 +25,7 @@ import com.personalfinance.integrations.BankParserRegistry
 import com.personalfinance.integrations.cajasocial.CajaSocialParser
 import com.personalfinance.integrations.nequi.NequiParser
 import com.personalfinance.integrations.nu.NuParser
+import com.personalfinance.integrations.wallet.GoogleWalletNotificationParser
 import com.personalfinance.notifications.AssistedNotificationManager
 import com.personalfinance.notifications.AuthorizedBankRegistry
 import com.personalfinance.notifications.BankCode
@@ -59,6 +60,7 @@ import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 
@@ -83,6 +85,7 @@ class FinanceBridgePlugin : Plugin() {
     private lateinit var repository: FinanceRepository
     private lateinit var automation: AutomationRepository
     private val dbExecutor = Executors.newSingleThreadExecutor()
+    private val pendingBackupPassphrases = ConcurrentHashMap<String, CharArray>()
 
     override fun load() {
         super.load()
@@ -99,6 +102,8 @@ class FinanceBridgePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        pendingBackupPassphrases.values.forEach { it.fill('\u0000') }
+        pendingBackupPassphrases.clear()
         activeInstances.removeAll { it.get() == null || it.get() === this }
         dbExecutor.shutdown()
         super.handleOnDestroy()
@@ -208,6 +213,29 @@ class FinanceBridgePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getGoogleWalletConfig(call: PluginCall) {
+        call.resolve(buildGoogleWalletConfig())
+    }
+
+    @PluginMethod
+    fun setGoogleWalletConfig(call: PluginCall) {
+        runCatching {
+            val enabled = call.getBoolean("enabled", false) ?: false
+            AuthorizedBankRegistry.setGoogleWalletEnabled(context, enabled)
+            call.resolve(buildGoogleWalletConfig())
+        }.onFailure { err ->
+            call.reject(err.message ?: "Invalid Google Wallet configuration")
+        }
+    }
+
+    private fun buildGoogleWalletConfig(): JSObject =
+        JSObject()
+            .put("enabled", AuthorizedBankRegistry.isGoogleWalletEnabled(context))
+            .put("packageName", AuthorizedBankRegistry.GOOGLE_WALLET_PACKAGE)
+            .put("installed", AuthorizedBankRegistry.isGoogleWalletInstalled(context))
+            .put("formatValidated", GoogleWalletNotificationParser.FORMAT_VALIDATED)
+
+    @PluginMethod
     fun resolvePendingNotificationEvent(call: PluginCall) {
         runDb(call, notifyChanged = true) {
             val eventId = call.requireString("id")
@@ -292,6 +320,8 @@ class FinanceBridgePlugin : Plugin() {
         val pm = context.getSystemService(PowerManager::class.java)
         val ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
         val enabledBanks = AuthorizedBankRegistry.loadEnabledBanks(context)
+        val hasEnabledCaptureSources = enabledBanks.isNotEmpty() ||
+            AuthorizedBankRegistry.isGoogleWalletEnabled(context)
         val lastAt = diagnostics.readLastAnyEventAtUtcMillis()
         val manufacturer = Build.MANUFACTURER.orEmpty()
         val report = CaptureHealthEvaluator.evaluate(
@@ -299,7 +329,7 @@ class FinanceBridgePlugin : Plugin() {
             connected = connected,
             postNotificationsGranted = postGranted,
             ignoringBatteryOptimizations = ignoringBattery,
-            hasEnabledBanks = enabledBanks.isNotEmpty(),
+            hasEnabledBanks = hasEnabledCaptureSources,
             lastNotificationAtUtcMillis = lastAt,
             nowUtcMillis = System.currentTimeMillis(),
             manufacturer = manufacturer,
@@ -357,11 +387,14 @@ class FinanceBridgePlugin : Plugin() {
 
     @PluginMethod
     fun exportEncryptedBackup(call: PluginCall) {
-        val pass = call.getString("passphrase").orEmpty()
-        if (pass.length < EncryptedBackupCrypto.MIN_PASSPHRASE_LENGTH) {
+        val passChars = call.getString("passphrase").orEmpty().toCharArray()
+        call.data.remove("passphrase")
+        if (passChars.size < EncryptedBackupCrypto.MIN_PASSPHRASE_LENGTH) {
+            passChars.fill('\u0000')
             call.reject("La contraseña debe tener al menos ${EncryptedBackupCrypto.MIN_PASSPHRASE_LENGTH} caracteres.")
             return
         }
+        pendingBackupPassphrases.put(call.callbackId, passChars)?.fill('\u0000')
         val today = LocalDate.now(ZoneId.of("America/Bogota")).toString()
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -374,8 +407,7 @@ class FinanceBridgePlugin : Plugin() {
     @ActivityCallback
     private fun onExportBackupFilePicked(call: PluginCall?, result: ActivityResult) {
         if (call == null) return
-        val passChars = call.getString("passphrase").orEmpty().toCharArray()
-        call.data.remove("passphrase")
+        val passChars = pendingBackupPassphrases.remove(call.callbackId) ?: CharArray(0)
         if (result.resultCode != Activity.RESULT_OK) {
             passChars.fill('\u0000')
             call.resolve(JSObject().put("cancelled", true))
@@ -413,11 +445,13 @@ class FinanceBridgePlugin : Plugin() {
 
     @PluginMethod
     fun importEncryptedBackup(call: PluginCall) {
-        val pass = call.getString("passphrase").orEmpty()
-        if (pass.isEmpty()) {
+        val passChars = call.getString("passphrase").orEmpty().toCharArray()
+        call.data.remove("passphrase")
+        if (passChars.isEmpty()) {
             call.reject("Ingresa la contraseña del respaldo.")
             return
         }
+        pendingBackupPassphrases.put(call.callbackId, passChars)?.fill('\u0000')
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -428,8 +462,7 @@ class FinanceBridgePlugin : Plugin() {
     @ActivityCallback
     private fun onImportBackupFilePicked(call: PluginCall?, result: ActivityResult) {
         if (call == null) return
-        val passChars = call.getString("passphrase").orEmpty().toCharArray()
-        call.data.remove("passphrase")
+        val passChars = pendingBackupPassphrases.remove(call.callbackId) ?: CharArray(0)
         if (result.resultCode != Activity.RESULT_OK) {
             passChars.fill('\u0000')
             call.resolve(JSObject().put("cancelled", true))
@@ -629,6 +662,14 @@ class FinanceBridgePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun deleteCategory(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            repository.deleteCategory(call.requireString("id"))
+            JSObject().put("ok", true)
+        }
+    }
+
+    @PluginMethod
     fun getTransactions(call: PluginCall) {
         runDb(call) {
             val query = TransactionQuery(
@@ -641,6 +682,8 @@ class FinanceBridgePlugin : Plugin() {
                 toUtcMillis = call.optionalLong("toUtcMillis"),
                 search = call.getString("search"),
                 includeArchivedAccounts = call.getBoolean("includeArchivedAccounts", false) ?: false,
+                limit = call.getInt("limit"),
+                offset = call.getInt("offset", 0) ?: 0,
             )
             val arr = JSArray()
             repository.getTransactions(query).forEach { arr.put(it.toJsObject()) }
@@ -717,7 +760,7 @@ class FinanceBridgePlugin : Plugin() {
 
     @PluginMethod
     fun createClassificationRule(call: PluginCall) {
-        runDb(call) {
+        runDb(call, notifyChanged = true) {
             val matchType = call.getString("matchType")?.let { RuleMatchType.valueOf(it.uppercase()) }
                 ?: RuleMatchType.CONTAINS
             val priority = call.getInt("priority", 95) ?: 95
@@ -734,6 +777,35 @@ class FinanceBridgePlugin : Plugin() {
                 .put("categoryId", created.categoryId)
                 .put("priority", created.priority)
                 .put("enabled", created.enabled)
+        }
+    }
+
+    @PluginMethod
+    fun updateClassificationRule(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val updated = automation.updateClassificationRule(
+                id = call.requireString("id"),
+                pattern = call.getString("pattern"),
+                matchType = call.getString("matchType")?.let { RuleMatchType.valueOf(it.uppercase()) },
+                categoryId = call.getString("categoryId"),
+                priority = call.getInt("priority"),
+                enabled = call.getBoolean("enabled"),
+            )
+            JSObject()
+                .put("id", updated.id)
+                .put("pattern", updated.pattern)
+                .put("matchType", updated.matchType.name)
+                .put("categoryId", updated.categoryId)
+                .put("priority", updated.priority)
+                .put("enabled", updated.enabled)
+        }
+    }
+
+    @PluginMethod
+    fun deleteClassificationRule(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            automation.deleteClassificationRule(call.requireString("id"))
+            JSObject().put("ok", true)
         }
     }
 
@@ -861,6 +933,10 @@ class FinanceBridgePlugin : Plugin() {
                 .put("pendingTransactionsCount", p.pendingTransactionsCount)
                 .put("suggestedAdjustmentDirection", p.suggestedAdjustmentDirection?.name)
                 .put("suggestedAdjustmentAmountMinor", p.suggestedAdjustmentAmountMinor)
+                .put("pendingAmountMinor", p.pendingAmountMinor)
+                .put("openPendingEventsCount", p.openPendingEventsCount)
+                .put("possibleDuplicateCount", p.possibleDuplicateCount)
+                .put("explanation", p.explanation)
         }
     }
 
@@ -957,6 +1033,53 @@ class FinanceBridgePlugin : Plugin() {
                 .put("accounts", accountsArr)
                 .put("monthlyComparison", monthlyArr)
                 .put("expensesByCategory", catArr)
+        }
+    }
+
+    @PluginMethod
+    fun getAnnualIncomeTaxSummary(call: PluginCall) {
+        runDb(call) {
+            val taxYear = call.getInt("taxYear", 2026) ?: 2026
+            require(taxYear in 2020..2100) { "Año gravable fuera de rango: $taxYear" }
+            val summary = repository.getAnnualIncomeTaxSummary(taxYear)
+            val bankArr = JSArray()
+            summary.byBankBreakdown.forEach {
+                bankArr.put(
+                    JSObject()
+                        .put("bankCode", it.bankCode)
+                        .put("bankName", it.bankName)
+                        .put("amountMinor", it.amountMinor)
+                        .put("transactionCount", it.transactionCount),
+                )
+            }
+            JSObject()
+                .put("taxYear", summary.taxYear)
+                .put("declarationYear", summary.declarationYear)
+                .put("uvtVerified", summary.uvtVerified)
+                .put("uvtValueMinor", summary.uvtValueMinor)
+                .put("thresholdUvt", summary.thresholdUvt)
+                .put("thresholdMinor", summary.thresholdMinor)
+                .put("totalIncomeMinor", summary.totalIncomeMinor)
+                .put("remainingMinor", summary.remainingMinor)
+                .put("progressPercent", summary.progressPercent)
+                .put("exceededReference", summary.exceededReference)
+                .put("confirmedIncomeCount", summary.confirmedIncomeCount)
+                .put("pendingIncomeCount", summary.pendingIncomeCount)
+                .put("excludedTransfersMinor", summary.excludedTransfersMinor)
+                .put("excludedRefundsAndAdjustmentsMinor", summary.excludedRefundsAndAdjustmentsMinor)
+                .put("bankSelfTransfersCreditMinor", summary.bankSelfTransfersCreditMinor)
+                .put("estimatedBankConsignmentsMinor", summary.estimatedBankConsignmentsMinor)
+                .put("bankConsignmentsRemainingMinor", summary.bankConsignmentsRemainingMinor)
+                .put("bankConsignmentsProgressPercent", summary.bankConsignmentsProgressPercent)
+                .put("bankConsignmentsExceeded", summary.bankConsignmentsExceeded)
+                .put("creditCardConsumptionMinor", summary.creditCardConsumptionMinor)
+                .put("creditCardRefundsMinor", summary.creditCardRefundsMinor)
+                .put("creditCardTransactionCount", summary.creditCardTransactionCount)
+                .put("creditCardRemainingMinor", summary.creditCardRemainingMinor)
+                .put("creditCardProgressPercent", summary.creditCardProgressPercent)
+                .put("creditCardExceeded", summary.creditCardExceeded)
+                .put("normativeSource", summary.normativeSource)
+                .put("byBankBreakdown", bankArr)
         }
     }
 

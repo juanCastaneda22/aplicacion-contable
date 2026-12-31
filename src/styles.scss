@@ -151,6 +151,10 @@ ion-tab-button {
   background: #1d4ed8;
 }
 
+.bank-avatar[data-bank='CASH'] {
+  background: #15803d;
+}
+
 .bank-avatar.sm {
   width: 34px;
   height: 34px;

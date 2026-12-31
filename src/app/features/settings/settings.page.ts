@@ -17,6 +17,8 @@ import {
   IonModal,
   IonSegment,
   IonSegmentButton,
+  IonSelect,
+  IonSelectOption,
   IonTitle,
   IonToggle,
   IonToolbar,
@@ -24,12 +26,14 @@ import {
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
 import {
+  addOutline,
   bagHandleOutline,
   carOutline,
   cashOutline,
   checkmarkDoneOutline,
   closeOutline,
   cloudUploadOutline,
+  createOutline,
   ellipsisHorizontalCircleOutline,
   flashOutline,
   gameControllerOutline,
@@ -47,14 +51,19 @@ import {
   storefrontOutline,
   swapHorizontalOutline,
   timeOutline,
+  trashOutline,
   trendingUpOutline,
   walletOutline,
 } from 'ionicons/icons';
 import { Subscription } from 'rxjs';
-import { Category, ClassificationRule } from '../../core/models/finance.models';
+import { Category, ClassificationRule, RuleMatchType } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
 import { ThemeService } from '../../core/services/theme.service';
 import { EmptyStateComponent } from '../../shared/components/empty-state.component';
+import {
+  SheetPickerModalComponent,
+  SheetPickerOption,
+} from '../../shared/components/sheet-picker-modal.component';
 import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.utils';
 
 @Component({
@@ -65,6 +74,7 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
     FormsModule,
     RouterLink,
     EmptyStateComponent,
+    SheetPickerModalComponent,
     IonHeader,
     IonToolbar,
     IonTitle,
@@ -79,6 +89,8 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
     IonToggle,
     IonModal,
     IonInput,
+    IonSelect,
+    IonSelectOption,
     IonSegment,
     IonSegmentButton,
   ],
@@ -183,18 +195,37 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
           </ion-list>
         </div>
 
-        <div class="section-label">Reglas de clasificación ({{ rules().length }})</div>
+        <div class="section-header-row">
+          <div class="section-label">Reglas de clasificación ({{ rules().length }})</div>
+          <ion-button
+            size="small"
+            fill="outline"
+            (click)="openCreateRule()"
+            aria-label="Crear regla de clasificación"
+            data-testid="add-rule-btn"
+          >
+            <ion-icon slot="start" name="add-outline"></ion-icon>
+            Nueva regla
+          </ion-button>
+        </div>
         <div class="grouped-card">
           @if (rules().length === 0) {
             <app-empty-state
               icon="pricetag-outline"
               title="Sin reglas configuradas"
-              description="Al recategorizar un movimiento podrás guardar reglas automáticas aquí."
+              description="Crea reglas para clasificar automáticamente tus movimientos por comercio o palabra clave."
+              actionLabel="Crear regla"
+              (actionClick)="openCreateRule()"
             ></app-empty-state>
           } @else {
             <ion-list lines="full">
               @for (rule of rules(); track rule.id) {
-                <ion-item>
+                <ion-item
+                  button
+                  [detail]="false"
+                  [class.rule-disabled]="!rule.enabled"
+                  (click)="openEditRule(rule)"
+                >
                   <div
                     class="tool-icon"
                     [style.background]="categoryColor(rule.categoryId) + '20'"
@@ -204,20 +235,147 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
                     <ion-icon [name]="categoryIcon(rule.categoryId)"></ion-icon>
                   </div>
                   <ion-label>
-                    <h2>{{ rule.pattern }}</h2>
+                    <h2 class="rule-title-row">
+                      <span>{{ rule.pattern }}</span>
+                      <span class="pill-badge" [class.primary]="rule.priority >= 95">
+                        {{ priorityLabel(rule.priority) }}
+                      </span>
+                      @if (!rule.enabled) {
+                        <span class="pill-badge">Inactiva</span>
+                      }
+                    </h2>
                     <p>
                       {{ matchTypeLabel(rule.matchType) }} «{{ rule.pattern }}» → {{ categoryName(rule.categoryId) }}
                     </p>
                   </ion-label>
-                  <span class="pill-badge" [class.primary]="rule.priority >= 95" slot="end">
-                    {{ priorityLabel(rule.priority) }}
-                  </span>
+                  <ion-toggle
+                    slot="end"
+                    [checked]="rule.enabled"
+                    (click)="$event.stopPropagation()"
+                    (ionChange)="onToggleRuleEnabled(rule, $event.detail.checked)"
+                    [attr.aria-label]="'Activar o desactivar regla ' + rule.pattern"
+                    [attr.data-testid]="'rule-toggle-' + rule.id"
+                  ></ion-toggle>
                 </ion-item>
               }
             </ion-list>
           }
         </div>
       </div>
+
+      <!-- Classification Rule Create / Edit Modal -->
+      <ion-modal [isOpen]="ruleModalOpen()" (didDismiss)="closeRuleModal()">
+        <ng-template>
+          <ion-header>
+            <ion-toolbar>
+              <ion-title>{{ editingRuleId() ? 'Editar regla' : 'Nueva regla' }}</ion-title>
+              <ion-buttons slot="end">
+                <ion-button fill="clear" (click)="closeRuleModal()" aria-label="Cerrar">
+                  <ion-icon slot="icon-only" name="close-outline"></ion-icon>
+                </ion-button>
+              </ion-buttons>
+            </ion-toolbar>
+          </ion-header>
+          <ion-content class="ion-padding">
+            <div class="grouped-card">
+              <ion-list lines="full">
+                <ion-item>
+                  <ion-input
+                    label="Texto o patrón"
+                    labelPlacement="stacked"
+                    placeholder="Ej. Netflix, D1, Nómina"
+                    [(ngModel)]="rulePattern"
+                  ></ion-input>
+                </ion-item>
+                <ion-item>
+                  <ion-select
+                    label="Tipo de coincidencia"
+                    labelPlacement="stacked"
+                    okText="Aceptar"
+                    cancelText="Cancelar"
+                    [(ngModel)]="ruleMatchType"
+                  >
+                    <ion-select-option value="CONTAINS">Si contiene el texto</ion-select-option>
+                    <ion-select-option value="EXACT">Si es exactamente igual</ion-select-option>
+                    <ion-select-option value="REGEX">Expresión regular (avanzado)</ion-select-option>
+                  </ion-select>
+                </ion-item>
+                <ion-item button [detail]="true" (click)="ruleCategoryPickerOpen.set(true)">
+                  <div
+                    class="tool-icon"
+                    [style.background]="categoryColor(ruleCategoryId) + '20'"
+                    [style.color]="categoryColor(ruleCategoryId)"
+                    slot="start"
+                  >
+                    <ion-icon [name]="categoryIcon(ruleCategoryId)"></ion-icon>
+                  </div>
+                  <ion-label>
+                    <p>Categoría asignada</p>
+                    <h3>{{ categoryName(ruleCategoryId) }}</h3>
+                  </ion-label>
+                </ion-item>
+                <ion-item>
+                  <ion-select
+                    label="Prioridad"
+                    labelPlacement="stacked"
+                    okText="Aceptar"
+                    cancelText="Cancelar"
+                    [(ngModel)]="rulePriority"
+                  >
+                    <ion-select-option [value]="100">Alta (100)</ion-select-option>
+                    <ion-select-option [value]="85">Media (85)</ion-select-option>
+                    <ion-select-option [value]="70">Baja (70)</ion-select-option>
+                  </ion-select>
+                </ion-item>
+                @if (editingRuleId()) {
+                  <ion-item>
+                    <ion-label>Regla activa</ion-label>
+                    <ion-toggle slot="end" [(ngModel)]="ruleEnabled"></ion-toggle>
+                  </ion-item>
+                }
+              </ion-list>
+            </div>
+
+            @if (ruleError()) {
+              <p class="backup-error">{{ ruleError() }}</p>
+            }
+
+            <ion-button
+              expand="block"
+              class="ion-margin-top"
+              [disabled]="ruleBusy()"
+              (click)="saveRule()"
+              data-testid="save-rule-btn"
+            >
+              {{ ruleBusy() ? 'Guardando...' : 'Guardar regla' }}
+            </ion-button>
+
+            @if (editingRuleId()) {
+              <ion-button
+                expand="block"
+                fill="outline"
+                color="danger"
+                class="ion-margin-top"
+                [disabled]="ruleBusy()"
+                (click)="confirmDeleteRule()"
+                data-testid="delete-rule-btn"
+              >
+                <ion-icon slot="start" name="trash-outline"></ion-icon>
+                Eliminar regla
+              </ion-button>
+            }
+          </ion-content>
+        </ng-template>
+      </ion-modal>
+
+      <app-sheet-picker-modal
+        [isOpen]="ruleCategoryPickerOpen()"
+        title="Seleccionar categoría"
+        [options]="ruleCategoryOptions()"
+        [selectedValue]="ruleCategoryId"
+        (selected)="ruleCategoryId = $event"
+        (dismissed)="ruleCategoryPickerOpen.set(false)"
+      ></app-sheet-picker-modal>
 
       <!-- Encrypted Backup & Restore Modal -->
       <ion-modal [isOpen]="backupModalOpen()" (didDismiss)="closeBackupModal()">
@@ -314,6 +472,25 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
       .section-label:first-child {
         margin-top: 2px;
       }
+      .section-header-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin: 14px 4px 6px;
+      }
+      .section-header-row .section-label {
+        margin: 0;
+      }
+      .rule-title-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .rule-disabled {
+        opacity: 0.6;
+      }
       .tool-icon {
         width: 36px;
         height: 36px;
@@ -381,12 +558,26 @@ export class SettingsPage implements OnInit, OnDestroy {
   readonly backupBusy = signal<boolean>(false);
   readonly backupError = signal<string | null>(null);
 
+  readonly ruleModalOpen = signal<boolean>(false);
+  readonly ruleCategoryPickerOpen = signal<boolean>(false);
+  readonly editingRuleId = signal<string | null>(null);
+  readonly ruleBusy = signal<boolean>(false);
+  readonly ruleError = signal<string | null>(null);
+
+  rulePattern = '';
+  ruleMatchType: RuleMatchType = 'CONTAINS';
+  ruleCategoryId = '';
+  rulePriority = 95;
+  ruleEnabled = true;
+
   backupMode: 'export' | 'restore' = 'export';
   backupPassphrase = '';
   backupConfirm = '';
 
   constructor() {
     addIcons({
+      addOutline,
+      createOutline,
       timeOutline,
       notificationsOutline,
       swapHorizontalOutline,
@@ -407,6 +598,7 @@ export class SettingsPage implements OnInit, OnDestroy {
       bagHandleOutline,
       pawOutline,
       cashOutline,
+      trashOutline,
       trendingUpOutline,
       storefrontOutline,
       giftOutline,
@@ -446,6 +638,145 @@ export class SettingsPage implements OnInit, OnDestroy {
 
   categoryColor(categoryId: string): string {
     return this.categories().find((c) => c.id === categoryId)?.color ?? '#9ca3af';
+  }
+
+  ruleCategoryOptions(): SheetPickerOption[] {
+    return this.categories().map((c) => ({
+      value: c.id,
+      label: `${c.name} (${c.type === 'INCOME' ? 'Ingreso' : 'Gasto'})`,
+      icon: c.icon,
+      color: c.color,
+    }));
+  }
+
+  openCreateRule(): void {
+    this.editingRuleId.set(null);
+    this.rulePattern = '';
+    this.ruleMatchType = 'CONTAINS';
+    this.ruleCategoryId = this.categories()[0]?.id ?? '';
+    this.rulePriority = 100;
+    this.ruleEnabled = true;
+    this.ruleError.set(null);
+    this.ruleModalOpen.set(true);
+  }
+
+  openEditRule(rule: ClassificationRule): void {
+    this.editingRuleId.set(rule.id);
+    this.rulePattern = rule.pattern;
+    this.ruleMatchType = rule.matchType;
+    this.ruleCategoryId = rule.categoryId;
+    this.rulePriority = rule.priority >= 95 ? 100 : rule.priority >= 80 ? 85 : 70;
+    this.ruleEnabled = rule.enabled;
+    this.ruleError.set(null);
+    this.ruleModalOpen.set(true);
+  }
+
+  closeRuleModal(): void {
+    this.ruleCategoryPickerOpen.set(false);
+    this.ruleError.set(null);
+    this.ruleModalOpen.set(false);
+  }
+
+  async onToggleRuleEnabled(rule: ClassificationRule, checked: boolean): Promise<void> {
+    if (checked === rule.enabled) return;
+    try {
+      await this.bridge.updateClassificationRule({ id: rule.id, enabled: checked });
+      await this.loadData();
+    } catch (err) {
+      const toast = await this.toastCtrl.create({
+        message: err instanceof Error ? err.message : 'No se pudo actualizar la regla',
+        duration: 2600,
+        color: 'danger',
+      });
+      await toast.present();
+    }
+  }
+
+  async saveRule(): Promise<void> {
+    if (this.ruleBusy()) return;
+    const cleanPattern = this.rulePattern.trim();
+    if (!cleanPattern) {
+      this.ruleError.set('Ingresa un texto o patrón para la regla.');
+      return;
+    }
+    if (!this.ruleCategoryId) {
+      this.ruleError.set('Selecciona una categoría.');
+      return;
+    }
+    try {
+      this.ruleBusy.set(true);
+      this.ruleError.set(null);
+      const id = this.editingRuleId();
+      if (id) {
+        await this.bridge.updateClassificationRule({
+          id,
+          pattern: cleanPattern,
+          matchType: this.ruleMatchType,
+          categoryId: this.ruleCategoryId,
+          priority: this.rulePriority,
+          enabled: this.ruleEnabled,
+        });
+      } else {
+        await this.bridge.createClassificationRule({
+          pattern: cleanPattern,
+          matchType: this.ruleMatchType,
+          categoryId: this.ruleCategoryId,
+          priority: this.rulePriority,
+        });
+      }
+      this.closeRuleModal();
+      await this.loadData();
+      const toast = await this.toastCtrl.create({
+        message: id ? 'Regla actualizada' : 'Regla creada',
+        duration: 2400,
+        color: 'success',
+      });
+      await toast.present();
+    } catch (err) {
+      this.ruleError.set(err instanceof Error ? err.message : 'Error guardando la regla');
+    } finally {
+      this.ruleBusy.set(false);
+    }
+  }
+
+  async confirmDeleteRule(): Promise<void> {
+    const id = this.editingRuleId();
+    if (!id || this.ruleBusy()) return;
+    const alert = await this.alertCtrl.create({
+      header: 'Eliminar regla',
+      message: `¿Deseas eliminar la regla «${this.rulePattern}»? Los movimientos ya clasificados no cambiarán.`,
+      buttons: [
+        { text: 'Cancelar', role: 'cancel' },
+        {
+          text: 'Eliminar',
+          role: 'destructive',
+          handler: () => {
+            void this.performDeleteRule(id);
+          },
+        },
+      ],
+    });
+    await alert.present();
+  }
+
+  private async performDeleteRule(id: string): Promise<void> {
+    try {
+      this.ruleBusy.set(true);
+      this.ruleError.set(null);
+      await this.bridge.deleteClassificationRule(id);
+      this.closeRuleModal();
+      await this.loadData();
+      const toast = await this.toastCtrl.create({
+        message: 'Regla eliminada',
+        duration: 2400,
+        color: 'success',
+      });
+      await toast.present();
+    } catch (err) {
+      this.ruleError.set(err instanceof Error ? err.message : 'No se pudo eliminar la regla');
+    } finally {
+      this.ruleBusy.set(false);
+    }
   }
 
   openBackupModal(): void {

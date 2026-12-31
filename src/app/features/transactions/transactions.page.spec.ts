@@ -106,7 +106,9 @@ describe('TransactionsPage', () => {
     await component.ngOnInit();
 
     component.formType = 'INCOME';
-    const incomeOpts = component.categoryPickerOptions().filter((o) => o.value !== '');
+    const incomeOpts = component
+      .categoryPickerOptions()
+      .filter((o) => o.value !== '' && o.value !== '__CREATE_CATEGORY__');
     expect(incomeOpts.length).toBe(6);
 
     component.openDetail(tx);
@@ -146,5 +148,50 @@ describe('TransactionsPage', () => {
     expect(component.filterAccountId).toBe(acc.id);
     expect(component.filterType).toBe('EXPENSE');
     expect(component.activeAdvancedFilters()).toBe(1);
+  });
+
+  it('searches by reference and applies annual date/includeArchived query params', async () => {
+    const acc = await webBridge.createAccount({
+      bankCode: 'NEQUI',
+      name: 'Nequi Archivada',
+      type: 'DEPOSIT',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    await webBridge.createTransaction({
+      accountId: acc.id,
+      direction: 'CREDIT',
+      type: 'INCOME',
+      amountMinor: 15_000_000,
+      description: 'Pago cliente',
+      reference: 'M98765432',
+      transactionAt: Date.parse('2026-06-10T15:00:00.000Z'),
+    });
+    await webBridge.archiveAccount({ id: acc.id, archived: true });
+
+    const initialMap = convertToParamMap({
+      type: 'INCOME',
+      fromDate: '2026-01-01',
+      toDate: '2026-12-31',
+      includeArchived: '1',
+      resetFilters: '1',
+    });
+    const paramSubject = new BehaviorSubject(initialMap);
+    TestBed.overrideProvider(ActivatedRoute, {
+      useValue: {
+        snapshot: { queryParamMap: initialMap },
+        queryParamMap: paramSubject.asObservable(),
+      },
+    });
+
+    const fixture = TestBed.createComponent(TransactionsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+
+    expect(component.filterIncludeArchived).toBe(true);
+    expect(component.transactions()).toHaveLength(1);
+
+    await component.onSearch('m9876');
+    expect(component.transactions()).toHaveLength(1);
   });
 });

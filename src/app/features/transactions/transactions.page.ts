@@ -7,8 +7,11 @@ import {
   IonBadge,
   IonButton,
   IonButtons,
+  IonCheckbox,
   IonChip,
   IonContent,
+  IonFab,
+  IonFabButton,
   IonHeader,
   IonIcon,
   IonInput,
@@ -20,8 +23,8 @@ import {
   IonSelect,
   IonSelectOption,
   IonTitle,
+  IonToggle,
   IonToolbar,
-  IonCheckbox,
   ToastController,
 } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
@@ -71,6 +74,8 @@ import {
 import { PluralEsPipe } from '../../shared/pipes/plural-es.pipe';
 import {
   bankShortCode,
+  bogotaEndOfDayUtc,
+  bogotaStartOfDayUtc,
   cleanTransactionTitle,
   formatAccountLabel,
   formatBogotaDateTime,
@@ -106,8 +111,11 @@ interface GroupedTransactions {
     IonButton,
     IonIcon,
     IonContent,
+    IonFab,
+    IonFabButton,
     IonSearchbar,
     IonCheckbox,
+    IonToggle,
     IonChip,
     IonList,
     IonItem,
@@ -136,22 +144,11 @@ interface GroupedTransactions {
               </ion-badge>
             }
           </ion-button>
-          <ion-button
-            fill="solid"
-            color="primary"
-            size="small"
-            class="new-pill-btn"
-            (click)="openCreate()"
-            data-testid="add-tx-btn"
-          >
-            <ion-icon slot="start" name="add-outline"></ion-icon>
-            Nuevo
-          </ion-button>
         </ion-buttons>
       </ion-toolbar>
       <ion-toolbar class="search-toolbar">
         <ion-searchbar
-          placeholder="Buscar movimientos..."
+          placeholder="Buscar por descripción o referencia..."
           [value]="searchText"
           (ionInput)="onSearchInput($event.detail.value ?? '')"
           (ionClear)="onSearch('')"
@@ -160,6 +157,16 @@ interface GroupedTransactions {
     </ion-header>
 
     <ion-content class="ion-padding">
+      <ion-fab slot="fixed" vertical="bottom" horizontal="end">
+        <ion-fab-button
+          color="primary"
+          (click)="openCreate()"
+          aria-label="Crear nuevo movimiento"
+          data-testid="add-tx-btn"
+        >
+          <ion-icon name="add-outline"></ion-icon>
+        </ion-fab-button>
+      </ion-fab>
       <div class="page-wrap">
         <div class="chips-scroll">
           <ion-chip [outline]="filterType !== undefined || filterStatus !== undefined" (click)="setQuickType(undefined)">
@@ -188,6 +195,7 @@ interface GroupedTransactions {
                   <ion-select-option value="NEQUI">Nequi</ion-select-option>
                   <ion-select-option value="NU">Nu</ion-select-option>
                   <ion-select-option value="CAJA_SOCIAL">Banco Caja Social</ion-select-option>
+                  <ion-select-option value="CASH">Efectivo</ion-select-option>
                 </ion-select>
               </ion-item>
               <ion-item>
@@ -211,6 +219,14 @@ interface GroupedTransactions {
               </ion-item>
               <ion-item>
                 <ion-input label="Hasta" type="date" [(ngModel)]="filterToDate" (ionChange)="loadTransactions()"></ion-input>
+              </ion-item>
+              <ion-item>
+                <ion-label>Incluir cuentas archivadas</ion-label>
+                <ion-toggle
+                  slot="end"
+                  [checked]="filterIncludeArchived"
+                  (ionChange)="onToggleIncludeArchived($event.detail.checked)"
+                ></ion-toggle>
               </ion-item>
             </ion-list>
             <div class="filters-footer">
@@ -391,6 +407,23 @@ interface GroupedTransactions {
                 </ion-button>
               </div>
             }
+            <div class="type-chips-bar" role="radiogroup" aria-label="Tipo de movimiento">
+              <ion-chip [outline]="formType !== 'EXPENSE'" color="danger" (click)="selectFormType('EXPENSE')">
+                Gasto
+              </ion-chip>
+              <ion-chip [outline]="formType !== 'INCOME'" color="success" (click)="selectFormType('INCOME')">
+                Ingreso
+              </ion-chip>
+              <ion-chip [outline]="formType !== 'TRANSFER'" color="primary" (click)="selectFormType('TRANSFER')">
+                Transferencia
+              </ion-chip>
+              <ion-chip [outline]="formType !== 'REFUND'" (click)="selectFormType('REFUND')">
+                Devolución
+              </ion-chip>
+              <ion-chip [outline]="formType !== 'ADJUSTMENT'" (click)="selectFormType('ADJUSTMENT')">
+                Ajuste
+              </ion-chip>
+            </div>
             <div class="grouped-card">
               <ion-list lines="full">
                 <ion-item button [detail]="true" (click)="accountPickerOpen.set(true)">
@@ -399,21 +432,14 @@ interface GroupedTransactions {
                     <h3>{{ selectedAccountLabel() }}</h3>
                   </ion-label>
                 </ion-item>
-                <ion-item>
-                  <ion-select label="Tipo" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formType" (ionChange)="onTypeChange()">
-                    <ion-select-option value="INCOME">Ingreso</ion-select-option>
-                    <ion-select-option value="EXPENSE">Gasto</ion-select-option>
-                    <ion-select-option value="TRANSFER">Transferencia</ion-select-option>
-                    <ion-select-option value="REFUND">Devolución</ion-select-option>
-                    <ion-select-option value="ADJUSTMENT">Ajuste</ion-select-option>
-                  </ion-select>
-                </ion-item>
-                <ion-item>
-                  <ion-select label="Dirección" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formDirection">
-                    <ion-select-option value="CREDIT">Entrada (crédito)</ion-select-option>
-                    <ion-select-option value="DEBIT">Salida (débito)</ion-select-option>
-                  </ion-select>
-                </ion-item>
+                @if (formType === 'TRANSFER' || formType === 'ADJUSTMENT') {
+                  <ion-item>
+                    <ion-select label="Dirección" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formDirection">
+                      <ion-select-option value="CREDIT">Entrada (crédito)</ion-select-option>
+                      <ion-select-option value="DEBIT">Salida (débito)</ion-select-option>
+                    </ion-select>
+                  </ion-item>
+                }
                 <ion-item>
                   <span slot="start" class="currency-prefix">$</span>
                   <ion-input
@@ -492,7 +518,7 @@ interface GroupedTransactions {
         title="Seleccionar categoría"
         [options]="categoryPickerOptions()"
         [selectedValue]="formCategoryId"
-        (selected)="formCategoryId = $event"
+        (selected)="onCategoryPicked($event)"
         (dismissed)="categoryPickerOpen.set(false)"
       ></app-sheet-picker-modal>
     </ion-content>
@@ -502,7 +528,16 @@ interface GroupedTransactions {
       .page-wrap {
         max-width: 600px;
         margin: 0 auto;
-        padding-bottom: 24px;
+        padding-bottom: 88px;
+      }
+      .type-chips-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      .type-chips-bar ion-chip {
+        margin: 0;
       }
       .search-toolbar {
         --border-width: 0 0 1px 0;
@@ -702,7 +737,14 @@ export class TransactionsPage implements OnInit, OnDestroy {
       value: a.id,
       label: formatAccountLabel(a.name, a.bankCode),
       badgeText: bankShortCode(a.bankCode),
-      color: a.bankCode === 'NEQUI' ? '#db2777' : a.bankCode === 'NU' ? '#7c3aed' : '#1d4ed8',
+      color:
+        a.bankCode === 'NEQUI'
+          ? '#db2777'
+          : a.bankCode === 'NU'
+            ? '#7c3aed'
+            : a.bankCode === 'CASH'
+              ? '#15803d'
+              : '#1d4ed8',
     })),
   );
 
@@ -715,6 +757,12 @@ export class TransactionsPage implements OnInit, OnDestroy {
         icon: c.icon,
         color: c.color,
       })),
+      {
+        value: '__CREATE_CATEGORY__',
+        label: '+ Crear nueva categoría',
+        icon: 'add-outline',
+        color: '#0f766e',
+      },
     ];
   }
 
@@ -726,6 +774,8 @@ export class TransactionsPage implements OnInit, OnDestroy {
   filterStatus?: TransactionStatus;
   filterFromDate = '';
   filterToDate = '';
+  filterIncludeArchived = false;
+  private pendingOpenCreate = false;
 
   formAccountId = '';
   formType: TransactionType = 'EXPENSE';
@@ -797,6 +847,10 @@ export class TransactionsPage implements OnInit, OnDestroy {
       }
     });
     await this.refreshAll();
+    if (this.pendingOpenCreate) {
+      this.pendingOpenCreate = false;
+      this.openCreate();
+    }
   }
 
   ngOnDestroy(): void {
@@ -809,7 +863,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
 
   async refreshAll(): Promise<void> {
     const [accounts, categories, openPending] = await Promise.all([
-      this.bridge.getAccounts(false),
+      this.bridge.getAccounts(this.filterIncludeArchived),
       this.bridge.getCategories(),
       this.bridge.getTransactions({ status: 'PENDING' }),
     ]);
@@ -828,19 +882,25 @@ export class TransactionsPage implements OnInit, OnDestroy {
       type: this.filterType,
       status: this.filterStatus,
       search: this.searchText.trim() || undefined,
-      fromUtcMillis: this.filterFromDate ? Date.parse(`${this.filterFromDate}T05:00:00.000Z`) : undefined,
-      toUtcMillis: this.filterToDate ? Date.parse(`${this.filterToDate}T23:59:59.999-05:00`) : undefined,
+      fromUtcMillis: this.filterFromDate ? bogotaStartOfDayUtc(this.filterFromDate) : undefined,
+      toUtcMillis: this.filterToDate ? bogotaEndOfDayUtc(this.filterToDate) : undefined,
+      includeArchivedAccounts: this.filterIncludeArchived,
     };
     const list = await this.bridge.getTransactions(filters);
     this.transactions.set(list);
     if (list.length > 0) {
       this.hasAnyTransactions.set(true);
     } else if (this.hasAnyActiveFilters()) {
-      const all = await this.bridge.getTransactions({});
+      const all = await this.bridge.getTransactions({ includeArchivedAccounts: this.filterIncludeArchived });
       this.hasAnyTransactions.set(all.length > 0);
     } else {
       this.hasAnyTransactions.set(false);
     }
+  }
+
+  async onToggleIncludeArchived(checked: boolean): Promise<void> {
+    this.filterIncludeArchived = checked;
+    await this.refreshAll();
   }
 
   hasAnyActiveFilters(): boolean {
@@ -852,6 +912,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
         this.filterStatus ||
         this.filterFromDate ||
         this.filterToDate ||
+        this.filterIncludeArchived ||
         this.searchText.trim(),
     );
   }
@@ -896,8 +957,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.filterStatus = undefined;
     this.filterFromDate = '';
     this.filterToDate = '';
+    this.filterIncludeArchived = false;
     this.searchText = '';
-    await this.loadTransactions();
+    await this.refreshAll();
   }
 
   openDetail(tx: Transaction): void {
@@ -942,7 +1004,64 @@ export class TransactionsPage implements OnInit, OnDestroy {
 
   isAutoSource(tx: Transaction): boolean {
     const src = tx.sources?.[0]?.sourceType?.toUpperCase() ?? '';
-    return src.includes('NOTIFICATION') || src.includes('SMS');
+    return src.includes('NOTIFICATION') || src.includes('SMS') || src.includes('RECEIPT');
+  }
+
+  selectFormType(type: TransactionType): void {
+    this.formType = type;
+    this.onTypeChange();
+  }
+
+  async onCategoryPicked(val: string): Promise<void> {
+    if (val === '__CREATE_CATEGORY__') {
+      this.categoryPickerOpen.set(false);
+      await this.promptQuickCreateCategory();
+      return;
+    }
+    this.formCategoryId = val;
+  }
+
+  private async promptQuickCreateCategory(): Promise<void> {
+    const catType = this.formType === 'INCOME' || this.formType === 'REFUND' ? 'INCOME' : 'EXPENSE';
+    const alert = await this.alertCtrl.create({
+      header: catType === 'INCOME' ? 'Nueva categoría de ingreso' : 'Nueva categoría de gasto',
+      inputs: [
+        {
+          name: 'name',
+          type: 'text',
+          placeholder: 'Nombre de la categoría',
+        },
+      ],
+      buttons: [
+        { text: 'Cancelar', role: 'cancel' },
+        {
+          text: 'Crear',
+          handler: (data: { name?: string }) => {
+            const clean = (data?.name ?? '').trim();
+            if (!clean) return false;
+            void this.createQuickCategory(clean, catType);
+            return true;
+          },
+        },
+      ],
+    });
+    await alert.present();
+  }
+
+  private async createQuickCategory(name: string, type: 'INCOME' | 'EXPENSE'): Promise<void> {
+    try {
+      const created = await this.bridge.createCategory({
+        name,
+        type,
+        icon: 'pricetag-outline',
+        color: type === 'INCOME' ? '#15803d' : '#2563eb',
+      });
+      this.categories.set(await this.bridge.getCategories());
+      this.formCategoryId = created.id;
+      await this.showToast('Categoría creada');
+    } catch (err) {
+      this.formError.set(err instanceof Error ? err.message : 'Error creando categoría');
+    }
   }
 
   openCreate(): void {
@@ -1180,8 +1299,22 @@ export class TransactionsPage implements OnInit, OnDestroy {
     const type = params.get('type');
     const accountId = params.get('accountId');
     const categoryId = params.get('categoryId');
+    const fromDate = params.get('fromDate');
+    const toDate = params.get('toDate');
+    const includeArchived = params.get('includeArchived') === '1';
+    const openCreate = params.get('openCreate') === '1';
 
-    if (!reset && !st && !type && !accountId && !categoryId) {
+    if (
+      !reset &&
+      !st &&
+      !type &&
+      !accountId &&
+      !categoryId &&
+      !fromDate &&
+      !toDate &&
+      !includeArchived &&
+      !openCreate
+    ) {
       return false;
     }
     if (reset) {
@@ -1192,6 +1325,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
       this.filterStatus = undefined;
       this.filterFromDate = '';
       this.filterToDate = '';
+      this.filterIncludeArchived = false;
       this.searchText = '';
     }
     if (st === 'PENDING' || st === 'CONFIRMED' || st === 'REVERSED' || st === 'REJECTED') {
@@ -1205,6 +1339,22 @@ export class TransactionsPage implements OnInit, OnDestroy {
     }
     if (categoryId) {
       this.filterCategoryId = categoryId;
+    }
+    if (fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
+      this.filterFromDate = fromDate;
+    }
+    if (toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+      this.filterToDate = toDate;
+    }
+    if (includeArchived) {
+      this.filterIncludeArchived = true;
+    }
+    if (openCreate) {
+      this.pendingOpenCreate = true;
+      if (this.accounts().length > 0) {
+        this.pendingOpenCreate = false;
+        this.openCreate();
+      }
     }
     return true;
   }
@@ -1224,6 +1374,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
     if (this.filterCategoryId) count++;
     if (this.filterFromDate) count++;
     if (this.filterToDate) count++;
+    if (this.filterIncludeArchived) count++;
     return count;
   }
 

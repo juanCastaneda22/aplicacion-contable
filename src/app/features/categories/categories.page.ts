@@ -6,6 +6,8 @@ import {
   IonButton,
   IonButtons,
   IonContent,
+  IonFab,
+  IonFabButton,
   IonHeader,
   IonIcon,
   IonInput,
@@ -15,8 +17,6 @@ import {
   IonModal,
   IonSegment,
   IonSegmentButton,
-  IonSelect,
-  IonSelectOption,
   IonTitle,
   IonToolbar,
   ToastController,
@@ -41,6 +41,7 @@ import {
   restaurantOutline,
   schoolOutline,
   storefrontOutline,
+  trashOutline,
   trendingUpOutline,
   walletOutline,
 } from 'ionicons/icons';
@@ -100,6 +101,8 @@ const COLOR_OPTIONS = [
     IonButton,
     IonIcon,
     IonContent,
+    IonFab,
+    IonFabButton,
     IonSegment,
     IonSegmentButton,
     IonLabel,
@@ -107,26 +110,11 @@ const COLOR_OPTIONS = [
     IonItem,
     IonModal,
     IonInput,
-    IonSelect,
-    IonSelectOption,
   ],
   template: `
     <ion-header>
       <ion-toolbar>
         <ion-title>Categorías</ion-title>
-        <ion-buttons slot="end">
-          <ion-button
-            fill="solid"
-            color="primary"
-            size="small"
-            class="new-pill-btn"
-            (click)="openCreate()"
-            data-testid="add-category-btn"
-          >
-            <ion-icon slot="start" name="add-outline"></ion-icon>
-            Nueva
-          </ion-button>
-        </ion-buttons>
       </ion-toolbar>
       <ion-toolbar class="segment-toolbar">
         <ion-segment [value]="selectedType()" (ionChange)="onTypeChange($event.detail.value)">
@@ -141,6 +129,16 @@ const COLOR_OPTIONS = [
     </ion-header>
 
     <ion-content class="ion-padding">
+      <ion-fab slot="fixed" vertical="bottom" horizontal="end">
+        <ion-fab-button
+          color="primary"
+          (click)="openCreate()"
+          aria-label="Crear nueva categoría"
+          data-testid="add-category-btn"
+        >
+          <ion-icon name="add-outline"></ion-icon>
+        </ion-fab-button>
+      </ion-fab>
       <div class="page-wrap">
         <div class="grouped-card">
           @if (categories().length === 0) {
@@ -182,7 +180,9 @@ const COLOR_OPTIONS = [
         <ng-template>
           <ion-header>
             <ion-toolbar>
-              <ion-title>{{ editingId() ? 'Editar categoría' : 'Nueva categoría' }}</ion-title>
+              <ion-title>
+                {{ editingId() ? 'Editar categoría' : (formType === 'INCOME' ? 'Nueva categoría de ingreso' : 'Nueva categoría de gasto') }}
+              </ion-title>
               <ion-buttons slot="end">
                 <ion-button fill="clear" (click)="requestCloseModal()" aria-label="Cerrar">
                   <ion-icon slot="icon-only" name="close-outline"></ion-icon>
@@ -191,6 +191,21 @@ const COLOR_OPTIONS = [
             </ion-toolbar>
           </ion-header>
           <ion-content class="ion-padding">
+            @if (!editingId()) {
+              <ion-segment
+                class="type-segment"
+                [value]="formType"
+                (ionChange)="formType = $event.detail.value === 'INCOME' ? 'INCOME' : 'EXPENSE'"
+              >
+                <ion-segment-button value="EXPENSE">
+                  <ion-label>Gasto</ion-label>
+                </ion-segment-button>
+                <ion-segment-button value="INCOME">
+                  <ion-label>Ingreso</ion-label>
+                </ion-segment-button>
+              </ion-segment>
+            }
+
             <div class="preview-row">
               <div
                 class="cat-icon lg"
@@ -212,14 +227,6 @@ const COLOR_OPTIONS = [
                     [(ngModel)]="formName"
                   ></ion-input>
                 </ion-item>
-                @if (!editingId()) {
-                  <ion-item>
-                    <ion-select label="Tipo" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formType">
-                      <ion-select-option value="EXPENSE">Gasto</ion-select-option>
-                      <ion-select-option value="INCOME">Ingreso</ion-select-option>
-                    </ion-select>
-                  </ion-item>
-                }
                 <ion-item button [detail]="true" (click)="iconPickerOpen.set(true)">
                   <div
                     class="picker-preview-chip"
@@ -249,6 +256,20 @@ const COLOR_OPTIONS = [
             <ion-button expand="block" class="ion-margin-top" [disabled]="saving()" (click)="saveCategory()">
               {{ saving() ? 'Guardando...' : 'Guardar categoría' }}
             </ion-button>
+            @if (editingId() && !editingIsSystem()) {
+              <ion-button
+                expand="block"
+                fill="outline"
+                color="danger"
+                class="ion-margin-top"
+                [disabled]="saving()"
+                (click)="confirmDeleteCategory()"
+                data-testid="delete-category-btn"
+              >
+                <ion-icon slot="start" name="trash-outline"></ion-icon>
+                Eliminar categoría
+              </ion-button>
+            }
           </ion-content>
         </ng-template>
       </ion-modal>
@@ -277,12 +298,10 @@ const COLOR_OPTIONS = [
       .page-wrap {
         max-width: 600px;
         margin: 0 auto;
-        padding-bottom: 24px;
+        padding-bottom: 88px;
       }
-      .new-pill-btn {
-        --border-radius: 999px;
-        min-height: 34px;
-        font-size: 13px;
+      .type-segment {
+        margin-bottom: 12px;
       }
       .segment-toolbar {
         --padding-start: 12px;
@@ -361,6 +380,7 @@ export class CategoriesPage implements OnInit, OnDestroy {
   readonly modalOpen = signal(false);
   readonly saving = signal(false);
   readonly editingId = signal<string | null>(null);
+  readonly editingIsSystem = signal<boolean>(false);
   readonly formError = signal<string | null>(null);
   readonly iconPickerOpen = signal(false);
   readonly colorPickerOpen = signal(false);
@@ -398,6 +418,7 @@ export class CategoriesPage implements OnInit, OnDestroy {
       addCircleOutline,
       trendingUpOutline,
       storefrontOutline,
+      trashOutline,
       giftOutline,
       walletOutline,
       ellipsisHorizontalCircleOutline,
@@ -468,6 +489,7 @@ export class CategoriesPage implements OnInit, OnDestroy {
 
   openCreate(): void {
     this.editingId.set(null);
+    this.editingIsSystem.set(false);
     this.formName = '';
     this.formType = this.selectedType();
     this.formIcon = 'pricetag-outline';
@@ -479,6 +501,7 @@ export class CategoriesPage implements OnInit, OnDestroy {
 
   openEdit(cat: Category): void {
     this.editingId.set(cat.id);
+    this.editingIsSystem.set(cat.isSystem);
     this.formName = cat.name;
     this.formType = cat.type;
     this.formIcon = cat.icon;
@@ -486,6 +509,47 @@ export class CategoriesPage implements OnInit, OnDestroy {
     this.formError.set(null);
     this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
+  }
+
+  async confirmDeleteCategory(): Promise<void> {
+    const id = this.editingId();
+    if (!id || this.editingIsSystem() || this.saving()) return;
+    const alert = await this.alertCtrl.create({
+      header: 'Eliminar categoría',
+      message: `¿Eliminar "${this.formName}"? Solo se permite cuando no tiene movimientos asociados.`,
+      buttons: [
+        { text: 'Cancelar', role: 'cancel' },
+        {
+          text: 'Eliminar',
+          role: 'destructive',
+          handler: () => {
+            void this.performDeleteCategory(id);
+          },
+        },
+      ],
+    });
+    await alert.present();
+  }
+
+  private async performDeleteCategory(id: string): Promise<void> {
+    try {
+      this.saving.set(true);
+      this.formError.set(null);
+      await this.bridge.deleteCategory(id);
+      this.initialFormSnapshot = this.formSnapshot();
+      this.modalOpen.set(false);
+      await this.loadCategories();
+      const toast = await this.toastCtrl.create({
+        message: 'Categoría eliminada',
+        duration: 2400,
+        color: 'success',
+      });
+      await toast.present();
+    } catch (err) {
+      this.formError.set(err instanceof Error ? err.message : 'No se pudo eliminar la categoría');
+    } finally {
+      this.saving.set(false);
+    }
   }
 
   async saveCategory(): Promise<void> {

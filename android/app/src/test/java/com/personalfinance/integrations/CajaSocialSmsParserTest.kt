@@ -208,4 +208,26 @@ class CajaSocialSmsParserTest {
         assertEquals(TransactionDirection.DEBIT, pending.detectedDirection)
         assertEquals(TransactionType.EXPENSE, pending.detectedType)
     }
+
+    @Test
+    fun parsesTxExitosaPagoPseAsOutflowAndPreservesBogotaTimestamp() {
+        val parser = CajaSocialSmsParser(validatedSenders = setOf(syntheticSender))
+        val result = parser.parse(
+            RawBankNotification(
+                packageName = googleMessagesPkg,
+                title = syntheticSender,
+                text = "TX EXITOSA en *2942.El 2026.12.15 a las 08:15 un(a) PAGO PSE por  150,000.00.Banco Caja Social.",
+                postedAtUtcMillis = 1_766_432_200_000L,
+            ),
+        ) as ParserResult.PendingReview
+
+        val expectedMillis = java.time.LocalDateTime.of(2026, 12, 15, 8, 15)
+            .atZone(java.time.ZoneId.of("America/Bogota"))
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(15_000_000L, result.detectedAmountMinor)
+        assertEquals(TransactionDirection.DEBIT, result.detectedDirection)
+        assertEquals(TransactionType.EXPENSE, result.detectedType)
+        assertEquals(expectedMillis, result.transactionAtUtcMillis)
+    }
 }

@@ -9,6 +9,8 @@ import {
   IonButton,
   IonButtons,
   IonContent,
+  IonFab,
+  IonFabButton,
   IonHeader,
   IonIcon,
   IonInput,
@@ -46,6 +48,7 @@ import {
   accountTypeLabel,
   bankLabel,
   bankShortCode,
+  bogotaStartOfDayUtc,
   formatAccountLabel,
   formatBogotaDate,
   formatCopInputMask,
@@ -69,6 +72,8 @@ import {
     IonButton,
     IonIcon,
     IonContent,
+    IonFab,
+    IonFabButton,
     IonList,
     IonItem,
     IonLabel,
@@ -82,23 +87,20 @@ import {
     <ion-header>
       <ion-toolbar>
         <ion-title>Mis cuentas</ion-title>
-        <ion-buttons slot="end">
-          <ion-button
-            fill="solid"
-            color="primary"
-            size="small"
-            class="new-pill-btn"
-            (click)="openCreate()"
-            data-testid="add-account-btn"
-          >
-            <ion-icon slot="start" name="add-outline"></ion-icon>
-            Nueva
-          </ion-button>
-        </ion-buttons>
       </ion-toolbar>
     </ion-header>
 
     <ion-content class="ion-padding">
+      <ion-fab slot="fixed" vertical="bottom" horizontal="end">
+        <ion-fab-button
+          color="primary"
+          (click)="openCreate()"
+          aria-label="Crear nueva cuenta"
+          data-testid="add-account-btn"
+        >
+          <ion-icon name="add-outline"></ion-icon>
+        </ion-fab-button>
+      </ion-fab>
       <div class="page-wrap">
         <div class="controls-row">
           <ion-toggle
@@ -194,28 +196,30 @@ import {
                     {{ bankShortCode(formBank) }}
                   </div>
                   <ion-label>
-                    <p>Banco</p>
+                    <p>Entidad o medio</p>
                     <h3>{{ bankLabel(formBank) }}</h3>
                   </ion-label>
                 </ion-item>
-                <ion-item button [detail]="true" (click)="typePickerOpen.set(true)">
-                  <ion-label>
-                    <p>Tipo de producto</p>
-                    <h3>{{ accountTypeLabel(formType) }}</h3>
-                  </ion-label>
-                </ion-item>
+                @if (formBank !== 'CASH') {
+                  <ion-item button [detail]="true" (click)="typePickerOpen.set(true)">
+                    <ion-label>
+                      <p>Tipo de producto</p>
+                      <h3>{{ accountTypeLabel(formType) }}</h3>
+                    </ion-label>
+                  </ion-item>
+                }
                 <ion-item>
                   <ion-input
                     label="Nombre de la cuenta"
                     labelPlacement="stacked"
-                    placeholder="Ej. Cuenta Nu"
+                    [placeholder]="formBank === 'CASH' ? 'Ej. Efectivo / Billetera' : 'Ej. Cuenta Nu'"
                     [(ngModel)]="formName"
                   ></ion-input>
                 </ion-item>
                 <ion-item>
                   <span slot="start" class="currency-prefix">$</span>
                   <ion-input
-                    label="Saldo inicial (COP)"
+                    [label]="formType === 'CREDIT_CARD' ? 'Deuda inicial (COP)' : 'Saldo inicial (COP)'"
                     labelPlacement="stacked"
                     type="text"
                     inputmode="numeric"
@@ -235,6 +239,9 @@ import {
                 </ion-item>
               </ion-list>
             </div>
+            <p class="field-hint">
+              Solo los movimientos confirmados desde la fecha de corte ajustan el saldo registrado de esta cuenta.
+            </p>
             @if (formError()) {
               <p class="error-text">{{ formError() }}</p>
             }
@@ -269,12 +276,7 @@ import {
       .page-wrap {
         max-width: 600px;
         margin: 0 auto;
-        padding-bottom: 24px;
-      }
-      .new-pill-btn {
-        --border-radius: 999px;
-        min-height: 34px;
-        font-size: 13px;
+        padding-bottom: 88px;
       }
       .controls-row {
         display: flex;
@@ -288,17 +290,26 @@ import {
         display: flex;
         align-items: center;
         gap: 6px;
+        flex-wrap: wrap;
       }
       .balance-col {
         text-align: right;
         display: flex;
         flex-direction: column;
         align-items: flex-end;
+        max-width: 44%;
       }
       .balance-col strong {
         font-size: 15px;
         font-weight: 700;
         color: var(--ion-text-color);
+        overflow-wrap: anywhere;
+      }
+      .field-hint {
+        margin: 6px 6px 0;
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--app-text-secondary);
       }
       .debt {
         color: var(--app-expense) !important;
@@ -357,6 +368,7 @@ export class AccountsPage implements OnInit, OnDestroy {
     { value: 'NEQUI', label: 'Nequi', badgeText: 'N', color: '#db2777' },
     { value: 'NU', label: 'Nu', badgeText: 'nu', color: '#7c3aed' },
     { value: 'CAJA_SOCIAL', label: 'Banco Caja Social', badgeText: 'BCS', color: '#1d4ed8' },
+    { value: 'CASH', label: 'Efectivo', subtitle: 'Registro manual de dinero físico', badgeText: '$', color: '#15803d' },
   ];
 
   readonly typeOptions: SheetPickerOption[] = [
@@ -414,6 +426,11 @@ export class AccountsPage implements OnInit, OnDestroy {
 
   onBankPicked(val: string): void {
     this.formBank = val as BankCode;
+    if (this.formBank === 'CASH') {
+      this.formType = 'CASH';
+    } else if (this.formType === 'CASH') {
+      this.formType = 'DEPOSIT';
+    }
   }
 
   onTypePicked(val: string): void {
@@ -473,7 +490,7 @@ export class AccountsPage implements OnInit, OnDestroy {
     this.formBank = 'NEQUI';
     this.formType = 'DEPOSIT';
     this.formName = '';
-    this.formInitialBalance = '0';
+    this.formInitialBalance = '';
     this.formCutoffDate = toDateInputValue(Date.now());
     this.formError.set(null);
     this.initialFormSnapshot = this.formSnapshot();
@@ -525,8 +542,9 @@ export class AccountsPage implements OnInit, OnDestroy {
       if (!this.formName.trim()) {
         throw new Error('Ingresa un nombre para la cuenta');
       }
-      const initialBalanceMinor = parseCopToMinor(this.formInitialBalance, true);
-      const cutoffDate = Date.parse(`${this.formCutoffDate}T05:00:00.000Z`);
+      const initialBalanceMinor =
+        this.formInitialBalance.trim() === '' ? 0 : parseCopToMinor(this.formInitialBalance, true);
+      const cutoffDate = bogotaStartOfDayUtc(this.formCutoffDate);
       if (!Number.isFinite(cutoffDate)) {
         throw new Error('Fecha de corte inválida');
       }

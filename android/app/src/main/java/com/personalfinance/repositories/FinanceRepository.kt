@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 enum class TransactionDirection { CREDIT, DEBIT }
 enum class TransactionType { INCOME, EXPENSE, TRANSFER, REFUND, ADJUSTMENT }
 enum class TransactionStatus { PENDING, CONFIRMED, REVERSED, REJECTED }
-enum class AccountType { SAVINGS, DEPOSIT, CREDIT_CARD }
+enum class AccountType { SAVINGS, DEPOSIT, CREDIT_CARD, CASH }
 enum class CategoryType { INCOME, EXPENSE }
 
 data class AccountRecord(
@@ -101,6 +101,8 @@ data class TransactionQuery(
     val toUtcMillis: Long? = null,
     val search: String? = null,
     val includeArchivedAccounts: Boolean = false,
+    val limit: Int? = null,
+    val offset: Int = 0,
 )
 
 data class CreateTransactionInput(
@@ -166,6 +168,43 @@ data class DashboardData(
     val expensesByCategory: List<CategoryExpenseBreakdown> = emptyList(),
 )
 
+data class BankAnnualIncomeBreakdown(
+    val bankCode: String,
+    val bankName: String,
+    val amountMinor: Long,
+    val transactionCount: Int,
+)
+
+data class AnnualIncomeTaxSummary(
+    val taxYear: Int,
+    val declarationYear: Int,
+    val uvtVerified: Boolean,
+    val uvtValueMinor: Long?,
+    val thresholdUvt: Int,
+    val thresholdMinor: Long?,
+    val totalIncomeMinor: Long,
+    val remainingMinor: Long?,
+    val progressPercent: Double?,
+    val exceededReference: Boolean,
+    val confirmedIncomeCount: Int,
+    val pendingIncomeCount: Int,
+    val excludedTransfersMinor: Long,
+    val excludedRefundsAndAdjustmentsMinor: Long,
+    val bankSelfTransfersCreditMinor: Long = 0L,
+    val estimatedBankConsignmentsMinor: Long = 0L,
+    val bankConsignmentsRemainingMinor: Long? = null,
+    val bankConsignmentsProgressPercent: Double? = null,
+    val bankConsignmentsExceeded: Boolean = false,
+    val creditCardConsumptionMinor: Long = 0L,
+    val creditCardRefundsMinor: Long = 0L,
+    val creditCardTransactionCount: Int = 0,
+    val creditCardRemainingMinor: Long? = null,
+    val creditCardProgressPercent: Double? = null,
+    val creditCardExceeded: Boolean = false,
+    val normativeSource: String,
+    val byBankBreakdown: List<BankAnnualIncomeBreakdown> = emptyList(),
+)
+
 interface FinanceRepository {
     fun getAccounts(includeArchived: Boolean = false): List<AccountRecord>
     fun createAccount(input: CreateAccountInput): AccountRecord
@@ -175,6 +214,7 @@ interface FinanceRepository {
     fun getCategories(type: CategoryType? = null): List<CategoryRecord>
     fun createCategory(input: CreateCategoryInput): CategoryRecord
     fun updateCategory(input: UpdateCategoryInput): CategoryRecord
+    fun deleteCategory(id: String)
 
     fun getTransactions(query: TransactionQuery): List<TransactionRecord>
     fun createTransaction(input: CreateTransactionInput): TransactionRecord
@@ -182,10 +222,11 @@ interface FinanceRepository {
     fun voidTransaction(id: String): TransactionRecord
 
     fun getDashboard(query: DashboardQuery): DashboardData
+    fun getAnnualIncomeTaxSummary(taxYear: Int = 2026): AnnualIncomeTaxSummary
 }
 
 object FinanceValidators {
-    private val VALID_BANKS = setOf("NEQUI", "NU", "CAJA_SOCIAL")
+    private val VALID_BANKS = setOf("NEQUI", "NU", "CAJA_SOCIAL", "CASH")
 
     fun validateCreateAccount(input: CreateAccountInput) {
         require(VALID_BANKS.contains(input.bankCode.trim().uppercase())) {
@@ -309,8 +350,17 @@ class InMemoryFinanceRepository(
         return updated
     }
 
-    override fun getTransactions(query: TransactionQuery): List<TransactionRecord> =
-        transactions.values
+    override fun deleteCategory(id: String) {
+        val existing = categories[id]
+            ?: throw NoSuchElementException("Category not found: $id")
+        require(!existing.isSystem) { "No puedes eliminar una categoría base del sistema." }
+        val inUse = transactions.values.any { it.categoryId == id }
+        require(!inUse) { "No puedes eliminar esta categoría porque tiene movimientos asociados." }
+        categories.remove(id)
+    }
+
+    override fun getTransactions(query: TransactionQuery): List<TransactionRecord> {
+        val base = transactions.values
             .asSequence()
             .filter { tx ->
                 val acc = accounts[tx.accountId]
@@ -324,10 +374,16 @@ class InMemoryFinanceRepository(
             .filter { query.fromUtcMillis == null || it.transactionAt >= query.fromUtcMillis }
             .filter { query.toUtcMillis == null || it.transactionAt <= query.toUtcMillis }
             .filter {
-                query.search.isNullOrBlank() ||
-                    it.description.contains(query.search, ignoreCase = true)
+                val q = query.search?.trim()
+                q.isNullOrEmpty() ||
+                    it.description.contains(q, ignoreCase = true) ||
+                    (it.reference?.contains(q, ignoreCase = true) == true)
             }
             .sortedByDescending { it.transactionAt }
+            .drop(query.offset.coerceAtLeast(0))
+
+        val sliced = if (query.limit != null && query.limit > 0) base.take(query.limit) else base
+        return sliced
             .map { tx ->
                 val acc = accounts[tx.accountId]
                 val cat = tx.categoryId?.let { categories[it] }
@@ -338,6 +394,7 @@ class InMemoryFinanceRepository(
                 )
             }
             .toList()
+    }
 
     override fun createTransaction(input: CreateTransactionInput): TransactionRecord {
         FinanceValidators.validateCreateTransaction(input)
@@ -404,5 +461,12 @@ class InMemoryFinanceRepository(
             fromUtcMillis = query.fromUtcMillis,
             toUtcMillis = query.toUtcMillis,
             referenceUtcMillis = clockUtcMillis(),
+        )
+
+    override fun getAnnualIncomeTaxSummary(taxYear: Int): AnnualIncomeTaxSummary =
+        FinancialCalculator.computeAnnualIncomeTaxSummary(
+            accounts = accounts.values.toList(),
+            transactions = transactions.values.toList(),
+            taxYear = taxYear,
         )
 }
