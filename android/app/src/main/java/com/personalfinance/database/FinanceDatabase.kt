@@ -45,7 +45,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         SettingEntity::class,
         PendingNotificationEventEntity::class,
     ],
-    version = 4,
+    version = FinanceDatabase.SCHEMA_VERSION,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -63,6 +63,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "personal_finance_encrypted.db"
+        const val SCHEMA_VERSION = 5
 
         @Volatile
         private var instance: FinanceDatabase? = null

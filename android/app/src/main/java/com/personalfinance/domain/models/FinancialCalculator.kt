@@ -58,6 +58,60 @@ object FinancialCalculator {
         }
     }
 
+    /**
+     * Computes the current billing cycle window (startUtcMillis, endUtcMillis) in America/Bogota
+     * for a credit card given its closing day (1..31). Months shorter than closingDay clamp to month end.
+     */
+    fun creditCardCycleBoundsUtc(closingDay: Int, nowUtcMillis: Long): Pair<Long, Long> {
+        val clampedDay = closingDay.coerceIn(1, 31)
+        val today = Instant.ofEpochMilli(nowUtcMillis).atZone(BOGOTA_ZONE).toLocalDate()
+        val thisMonth = YearMonth.from(today)
+        val thisMonthClosing = thisMonth.atDay(clampedDay.coerceAtMost(thisMonth.lengthOfMonth()))
+
+        val cycleEndDate: LocalDate
+        val prevClosingDate: LocalDate
+        if (today.isAfter(thisMonthClosing)) {
+            val nextMonth = thisMonth.plusMonths(1)
+            cycleEndDate = nextMonth.atDay(clampedDay.coerceAtMost(nextMonth.lengthOfMonth()))
+            prevClosingDate = thisMonthClosing
+        } else {
+            val prevMonth = thisMonth.minusMonths(1)
+            cycleEndDate = thisMonthClosing
+            prevClosingDate = prevMonth.atDay(clampedDay.coerceAtMost(prevMonth.lengthOfMonth()))
+        }
+
+        val cycleStartDate = prevClosingDate.plusDays(1)
+        val startUtc = cycleStartDate.atStartOfDay(BOGOTA_ZONE).toInstant().toEpochMilli()
+        val endUtc = cycleEndDate.plusDays(1).atStartOfDay(BOGOTA_ZONE).toInstant().toEpochMilli() - 1L
+        return startUtc to endUtc
+    }
+
+    /**
+     * Returns Triple(cycleStartUtcMillis, cycleEndUtcMillis, statementConsumptionMinor) for a credit card.
+     * Statement consumption = CONFIRMED EXPENSE/DEBIT minus CONFIRMED REFUND/CREDIT within the cycle.
+     */
+    fun computeCreditCardStatementCycle(
+        account: AccountRecord,
+        transactions: List<TransactionRecord>,
+        nowUtcMillis: Long,
+    ): Triple<Long, Long, Long> {
+        val closingDay = account.billingClosingDay ?: return Triple(0L, 0L, 0L)
+        val (cycleStart, cycleEnd) = creditCardCycleBoundsUtc(closingDay, nowUtcMillis)
+        val inCycle = transactions.asSequence()
+            .filter { it.accountId == account.id }
+            .filter { it.status == TransactionStatus.CONFIRMED }
+            .filter { it.transactionAt in cycleStart..cycleEnd }
+            .toList()
+
+        val charges = inCycle
+            .filter { it.direction == TransactionDirection.DEBIT && it.type != TransactionType.TRANSFER }
+            .sumOf { it.amountMinor }
+        val refunds = inCycle
+            .filter { it.direction == TransactionDirection.CREDIT && it.type == TransactionType.REFUND }
+            .sumOf { it.amountMinor }
+        return Triple(cycleStart, cycleEnd, (charges - refunds).coerceAtLeast(0L))
+    }
+
     fun computeDashboard(
         accounts: List<AccountRecord>,
         transactions: List<TransactionRecord>,

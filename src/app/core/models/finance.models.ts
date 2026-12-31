@@ -38,7 +38,7 @@ export interface CaptureHealthStatus {
 export interface ObfuscatedNotificationSample {
   id: string;
   packageName: string;
-  sourceType: 'BANK_APP' | 'SMS' | 'WALLET' | string;
+  sourceType: 'BANK_APP' | 'SMS' | 'WALLET' | 'PENDING_REVIEW' | string;
   bankHint: string | null;
   titleTemplate: string;
   textTemplate: string;
@@ -46,6 +46,19 @@ export interface ObfuscatedNotificationSample {
   textLinesTemplates: string[];
   isGroupSummary: boolean;
   capturedAtUtcMillis: number;
+  classifiedAs?: 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'REFUND' | 'REJECTED' | string | null;
+}
+
+export interface AppSecuritySettings {
+  appLockEnabled: boolean;
+  graceSeconds: number;
+  biometricAvailable: boolean;
+  lastBackupAtUtcMillis: number | null;
+  lastBackupSchemaVersion: number | null;
+  currentSchemaVersion: number;
+  daysSinceBackup: number | null;
+  schemaUpgradedSinceBackup: boolean;
+  backupReminderDue: boolean;
 }
 
 export interface SampleCaptureStatus {
@@ -58,6 +71,7 @@ export interface ExportBackupResult {
   cancelled?: boolean;
   fileName?: string;
   byteSize?: number;
+  lastBackupAtUtcMillis?: number;
 }
 
 export interface ImportBackupResult {
@@ -161,6 +175,11 @@ export interface Account {
   currentBalanceMinor: number;
   currency: 'COP';
   archived: boolean;
+  billingClosingDay?: number | null;
+  paymentDueDay?: number | null;
+  statementBalanceMinor?: number | null;
+  statementCycleStartUtcMillis?: number | null;
+  statementCycleEndUtcMillis?: number | null;
 }
 
 export interface CreateAccount {
@@ -170,6 +189,8 @@ export interface CreateAccount {
   initialBalanceMinor: number;
   cutoffDate: number;
   currency?: 'COP';
+  billingClosingDay?: number | null;
+  paymentDueDay?: number | null;
 }
 
 export interface UpdateAccount {
@@ -180,6 +201,8 @@ export interface UpdateAccount {
   initialBalanceMinor?: number;
   cutoffDate?: number;
   archived?: boolean;
+  billingClosingDay?: number | null;
+  paymentDueDay?: number | null;
 }
 
 export interface Category {

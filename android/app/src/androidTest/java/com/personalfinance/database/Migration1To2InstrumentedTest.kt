@@ -53,11 +53,12 @@ class Migration1To2InstrumentedTest {
 
         val migratedDb = helper.runMigrationsAndValidate(
             TEST_DB,
-            4,
+            5,
             true,
             DatabaseMigrations.MIGRATION_1_2,
             DatabaseMigrations.MIGRATION_2_3,
             DatabaseMigrations.MIGRATION_3_4,
+            DatabaseMigrations.MIGRATION_4_5,
         )
 
         migratedDb.query("SELECT id, description, amount_minor FROM transactions WHERE id = 'tx-1'").use { cursor ->
@@ -65,6 +66,12 @@ class Migration1To2InstrumentedTest {
             assertEquals("tx-1", cursor.getString(0))
             assertEquals("Almuerzo", cursor.getString(1))
             assertEquals(2_500_000L, cursor.getLong(2))
+        }
+
+        migratedDb.query("SELECT billing_closing_day, payment_due_day FROM accounts WHERE id = 'acc-1'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertTrue(cursor.isNull(0))
+            assertTrue(cursor.isNull(1))
         }
 
         // Verify unique index (source_identifier, content_hash) on new table.

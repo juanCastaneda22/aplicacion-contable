@@ -28,7 +28,8 @@ data class BackupRestoreSummary(
  * encrypted via [EncryptedBackupCrypto]. Never writes plaintext backups to disk.
  */
 object BackupDatabaseCodec {
-    private const val SNAPSHOT_VERSION = 1
+    const val SNAPSHOT_VERSION = 2
+    private const val MIN_SUPPORTED_SNAPSHOT_VERSION = 1
 
     fun exportEncrypted(
         database: FinanceDatabase,
@@ -37,7 +38,7 @@ object BackupDatabaseCodec {
     ): ByteArray {
         val snapshot = JSONObject()
             .put("snapshotVersion", SNAPSHOT_VERSION)
-            .put("dbVersion", 4)
+            .put("dbVersion", FinanceDatabase.SCHEMA_VERSION)
             .put("exportedAtUtcMillis", nowUtcMillis)
             .put("banks", encodeBanks(database.bankDao().getAll()))
             .put("accounts", encodeAccounts(database.accountDao().getAll()))
@@ -65,7 +66,7 @@ object BackupDatabaseCodec {
         passphrase: CharArray,
     ): BackupRestoreSummary {
         val plaintext = EncryptedBackupCrypto.decrypt(envelope, passphrase)
-        val json = try {
+        val rawJson = try {
             JSONObject(String(plaintext, Charsets.UTF_8))
         } catch (ex: Exception) {
             throw BackupCryptoException("El contenido descifrado no tiene un formato válido.", ex)
@@ -73,10 +74,7 @@ object BackupDatabaseCodec {
             plaintext.fill(0)
         }
 
-        val version = json.optInt("snapshotVersion", -1)
-        if (version != SNAPSHOT_VERSION) {
-            throw BackupCryptoException("Versión de datos no compatible ($version).")
-        }
+        val json = normalizeSnapshotJson(rawJson)
         val exportedAt = json.optLong("exportedAtUtcMillis", 0L)
 
         // Parse & validate every entity BEFORE touching the live database.
@@ -144,6 +142,75 @@ object BackupDatabaseCodec {
     private fun JSONObject.optNullableLong(key: String): Long? =
         if (!has(key) || isNull(key)) null else getLong(key)
 
+    private fun JSONObject.optNullableInt(key: String): Int? =
+        if (!has(key) || isNull(key)) null else getInt(key)
+
+    internal fun validateBillingDay(day: Int?): Int? =
+        day?.takeIf { it in 1..31 }
+
+    internal fun isSnapshotVersionSupported(version: Int): Boolean =
+        version in MIN_SUPPORTED_SNAPSHOT_VERSION..SNAPSHOT_VERSION
+
+    internal fun upgradeSnapshotVersion(version: Int): Int {
+        if (!isSnapshotVersionSupported(version)) {
+            throw BackupCryptoException("Versión de datos no compatible ($version).")
+        }
+        return SNAPSHOT_VERSION
+    }
+
+    /**
+     * Idempotently upgrades older backup snapshot versions up to [SNAPSHOT_VERSION].
+     * Ensures backward compatibility with snapshotVersion = 1 (pre-billing-cycle & pre-CASH).
+     */
+    internal fun normalizeSnapshotJson(raw: JSONObject): JSONObject {
+        val version = raw.optInt("snapshotVersion", -1)
+        if (!isSnapshotVersionSupported(version)) {
+            throw BackupCryptoException("Versión de datos no compatible ($version).")
+        }
+        val normalized = JSONObject(raw.toString())
+        var currentVersion = version
+        if (currentVersion == 1) {
+            // Upgrade v1 -> v2: ensure optional billing cycle fields exist on every account.
+            val accounts = normalized.optJSONArray("accounts")
+            if (accounts != null) {
+                for (i in 0 until accounts.length()) {
+                    val acc = accounts.getJSONObject(i)
+                    if (!acc.has("billingClosingDay")) {
+                        acc.put("billingClosingDay", JSONObject.NULL)
+                    }
+                    if (!acc.has("paymentDueDay")) {
+                        acc.put("paymentDueDay", JSONObject.NULL)
+                    }
+                }
+            }
+            if (!normalized.has("pendingNotificationEvents")) {
+                normalized.put("pendingNotificationEvents", JSONArray())
+            }
+            if (!normalized.has("settings")) {
+                normalized.put("settings", JSONArray())
+            }
+            normalized.put("snapshotVersion", 2)
+            currentVersion = 2
+        }
+        if (currentVersion == SNAPSHOT_VERSION) {
+            // Defensive normalization for CASH bank in any snapshot version.
+            val banks = normalized.optJSONArray("banks")
+            if (banks != null) {
+                var hasCash = false
+                for (i in 0 until banks.length()) {
+                    if (banks.getJSONObject(i).optString("code").equals("CASH", ignoreCase = true)) {
+                        hasCash = true
+                        break
+                    }
+                }
+                if (!hasCash) {
+                    banks.put(JSONObject().put("code", "CASH").put("name", "Efectivo").put("active", true))
+                }
+            }
+        }
+        return normalized
+    }
+
     internal fun ensureRequiredBanks(banks: List<BankEntity>): List<BankEntity> =
         if (banks.none { it.code.equals("CASH", ignoreCase = true) }) {
             banks + BankEntity(code = "CASH", name = "Efectivo", active = true)
@@ -175,7 +242,9 @@ object BackupDatabaseCodec {
                     .put("currency", a.currency)
                     .put("status", a.status)
                     .put("createdAt", a.createdAt)
-                    .put("updatedAt", a.updatedAt),
+                    .put("updatedAt", a.updatedAt)
+                    .put("billingClosingDay", a.billingClosingDay ?: JSONObject.NULL)
+                    .put("paymentDueDay", a.paymentDueDay ?: JSONObject.NULL),
             )
         }
     }
@@ -193,6 +262,8 @@ object BackupDatabaseCodec {
             status = o.optString("status", "ACTIVE"),
             createdAt = o.getLong("createdAt"),
             updatedAt = o.getLong("updatedAt"),
+            billingClosingDay = o.optNullableInt("billingClosingDay")?.takeIf { it in 1..31 },
+            paymentDueDay = o.optNullableInt("paymentDueDay")?.takeIf { it in 1..31 },
         )
     }
 

@@ -31,8 +31,10 @@ class RoomFinanceRepository(
             .sumConfirmedByAccountAfterCutoff(includeArchived)
             .groupBy { it.accountId }
 
+        val now = clockUtcMillis()
         return entities.map { entity ->
-            entity.toRecord(computeBalanceFromTotals(entity, totalsByAccount[entity.id].orEmpty()))
+            val balance = computeBalanceFromTotals(entity, totalsByAccount[entity.id].orEmpty())
+            attachCreditCardCycleIfNeeded(entity.toRecord(balance), now)
         }
     }
 
@@ -49,6 +51,7 @@ class RoomFinanceRepository(
         }
 
         val now = clockUtcMillis()
+        val isCc = input.type == AccountType.CREDIT_CARD
         val entity = AccountEntity(
             id = UUID.randomUUID().toString(),
             bankCode = bankCode,
@@ -60,28 +63,41 @@ class RoomFinanceRepository(
             status = STATUS_ACTIVE,
             createdAt = now,
             updatedAt = now,
+            billingClosingDay = if (isCc) input.billingClosingDay else null,
+            paymentDueDay = if (isCc) input.paymentDueDay else null,
         )
         database.accountDao().insert(entity)
-        return entity.toRecord(entity.initialBalanceMinor)
+        return attachCreditCardCycleIfNeeded(entity.toRecord(entity.initialBalanceMinor), now)
     }
 
     override fun updateAccount(input: UpdateAccountInput): AccountRecord {
         val existing = database.accountDao().getById(input.id)
             ?: throw NoSuchElementException("Account not found: ${input.id}")
 
+        input.billingClosingDay?.let {
+            require(it in 1..31) { "El día de corte debe estar entre 1 y 31." }
+        }
+        input.paymentDueDay?.let {
+            require(it in 1..31) { "El día límite de pago debe estar entre 1 y 31." }
+        }
+        val nextType = input.type?.name ?: existing.productType
+        val isCc = nextType == AccountType.CREDIT_CARD.name
+        val now = clockUtcMillis()
         val updated = existing.copy(
             bankCode = input.bankCode?.trim()?.uppercase() ?: existing.bankCode,
             name = input.name?.trim()?.also { require(it.isNotEmpty()) { "Account name must not be blank" } }
                 ?: existing.name,
-            productType = input.type?.name ?: existing.productType,
+            productType = nextType,
             initialBalanceMinor = input.initialBalanceMinor ?: existing.initialBalanceMinor,
             cutoffDate = input.cutoffDate ?: existing.cutoffDate,
             status = input.archived?.let { if (it) STATUS_ARCHIVED else STATUS_ACTIVE } ?: existing.status,
-            updatedAt = clockUtcMillis(),
+            updatedAt = now,
+            billingClosingDay = if (isCc) (input.billingClosingDay ?: existing.billingClosingDay) else null,
+            paymentDueDay = if (isCc) (input.paymentDueDay ?: existing.paymentDueDay) else null,
         )
         database.accountDao().update(updated)
         val totals = database.transactionDao().sumConfirmedForSingleAccountAfterCutoff(updated.id)
-        return updated.toRecord(computeBalanceFromTotals(updated, totals))
+        return attachCreditCardCycleIfNeeded(updated.toRecord(computeBalanceFromTotals(updated, totals)), now)
     }
 
     override fun archiveAccount(id: String, archived: Boolean): AccountRecord =
@@ -418,6 +434,30 @@ class RoomFinanceRepository(
         }
     }
 
+    private fun attachCreditCardCycleIfNeeded(record: AccountRecord, nowUtcMillis: Long): AccountRecord {
+        if (record.type != AccountType.CREDIT_CARD || record.billingClosingDay == null) {
+            return record
+        }
+        val (cycleStart, cycleEnd) = FinancialCalculator.creditCardCycleBoundsUtc(
+            record.billingClosingDay,
+            nowUtcMillis,
+        )
+        val cycleTxs = database.transactionDao()
+            .getConfirmedInRange(cycleStart, cycleEnd)
+            .filter { it.accountId == record.id }
+            .map { it.toRecord() }
+        val (_, _, statementAmount) = FinancialCalculator.computeCreditCardStatementCycle(
+            account = record,
+            transactions = cycleTxs,
+            nowUtcMillis = nowUtcMillis,
+        )
+        return record.copy(
+            statementBalanceMinor = statementAmount,
+            statementCycleStartUtcMillis = cycleStart,
+            statementCycleEndUtcMillis = cycleEnd,
+        )
+    }
+
     private fun AccountEntity.toRecord(balanceMinor: Long): AccountRecord =
         AccountRecord(
             id = id,
@@ -429,6 +469,8 @@ class RoomFinanceRepository(
             currentBalanceMinor = balanceMinor,
             currency = currency,
             archived = status == STATUS_ARCHIVED,
+            billingClosingDay = billingClosingDay,
+            paymentDueDay = paymentDueDay,
         )
 
     private fun CategoryEntity.toRecord(): CategoryRecord =

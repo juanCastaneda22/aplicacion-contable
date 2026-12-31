@@ -386,6 +386,27 @@ class FinanceBridgePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun recordPendingCalibrationSample(call: PluginCall) {
+        runCatching {
+            val packageName = call.requireString("packageName")
+            val bankHint = call.getString("bankHint")
+            val redactedSummary = call.requireString("redactedSummary")
+            val classifiedAs = call.requireString("classifiedAs")
+            val postedAtUtcMillis = call.optionalLong("postedAtUtcMillis") ?: System.currentTimeMillis()
+            val saved = SampleCaptureSession.recordPendingCalibration(
+                packageName = packageName,
+                bankHint = bankHint,
+                redactedSummary = redactedSummary,
+                classifiedAs = classifiedAs,
+                postedAtUtcMillis = postedAtUtcMillis,
+            )
+            call.resolve(JSObject().put("ok", saved != null).put("count", SampleCaptureSession.snapshot().size))
+        }.onFailure { err ->
+            call.reject(err.message ?: "No se pudo guardar la muestra ofuscada.")
+        }
+    }
+
+    @PluginMethod
     fun exportEncryptedBackup(call: PluginCall) {
         val passChars = call.getString("passphrase").orEmpty().toCharArray()
         call.data.remove("passphrase")
@@ -428,12 +449,28 @@ class FinanceBridgePlugin : Plugin() {
                     out.flush()
                 } ?: throw IllegalStateException("No se pudo abrir el archivo destino.")
                 val fileName = resolveDocumentName(uri) ?: "respaldo.pfbackup"
+                val now = System.currentTimeMillis()
+                db.settingDao().upsert(
+                    com.personalfinance.database.entities.SettingEntity(
+                        key = SETTING_LAST_BACKUP_AT,
+                        value = now.toString(),
+                        updatedAt = now,
+                    ),
+                )
+                db.settingDao().upsert(
+                    com.personalfinance.database.entities.SettingEntity(
+                        key = SETTING_LAST_BACKUP_SCHEMA_VERSION,
+                        value = FinanceDatabase.SCHEMA_VERSION.toString(),
+                        updatedAt = now,
+                    ),
+                )
                 call.resolve(
                     JSObject()
                         .put("ok", true)
                         .put("cancelled", false)
                         .put("fileName", fileName)
-                        .put("byteSize", encrypted.size),
+                        .put("byteSize", encrypted.size)
+                        .put("lastBackupAtUtcMillis", now),
                 )
             } catch (err: Exception) {
                 call.reject(err.message ?: "Error al generar el respaldo cifrado.")
@@ -514,7 +551,8 @@ class FinanceBridgePlugin : Plugin() {
                     .put("subTextTemplate", s.subTextTemplate)
                     .put("textLinesTemplates", lines)
                     .put("isGroupSummary", s.isGroupSummary)
-                    .put("capturedAtUtcMillis", s.capturedAtUtcMillis),
+                    .put("capturedAtUtcMillis", s.capturedAtUtcMillis)
+                    .put("classifiedAs", s.classifiedAs ?: org.json.JSONObject.NULL),
             )
         }
         return JSObject()
@@ -595,6 +633,8 @@ class FinanceBridgePlugin : Plugin() {
                 initialBalanceMinor = call.requireLong("initialBalanceMinor"),
                 cutoffDate = call.requireLong("cutoffDate"),
                 currency = call.getString("currency") ?: "COP",
+                billingClosingDay = call.getInt("billingClosingDay"),
+                paymentDueDay = call.getInt("paymentDueDay"),
             )
             repository.createAccount(input).toJsObject()
         }
@@ -611,6 +651,8 @@ class FinanceBridgePlugin : Plugin() {
                 initialBalanceMinor = call.optionalLong("initialBalanceMinor"),
                 cutoffDate = call.optionalLong("cutoffDate"),
                 archived = call.getBoolean("archived"),
+                billingClosingDay = call.getInt("billingClosingDay"),
+                paymentDueDay = call.getInt("paymentDueDay"),
             )
             repository.updateAccount(input).toJsObject()
         }
@@ -1094,6 +1136,91 @@ class FinanceBridgePlugin : Plugin() {
         }
     }
 
+    @PluginMethod
+    fun getAppSecuritySettings(call: PluginCall) {
+        runDb(call) {
+            val prefs = context.getSharedPreferences(SECURITY_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            val lockEnabled = prefs.getBoolean(PREF_APP_LOCK_ENABLED, false)
+            val graceSeconds = prefs.getInt(PREF_APP_LOCK_GRACE_SECONDS, 60)
+            val db = FinanceDatabase.getInstance(context)
+            val lastBackupAt = db.settingDao().getByKey(SETTING_LAST_BACKUP_AT)?.value?.toLongOrNull()
+            val lastBackupSchema = db.settingDao().getByKey(SETTING_LAST_BACKUP_SCHEMA_VERSION)?.value?.toIntOrNull()
+            val currentSchema = FinanceDatabase.SCHEMA_VERSION
+            val canAuthenticate = androidx.biometric.BiometricManager.from(context).canAuthenticate(
+                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+            ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+            val now = System.currentTimeMillis()
+            val daysSinceBackup = lastBackupAt?.let { ((now - it).coerceAtLeast(0L) / 86_400_000L).toInt() }
+            val schemaUpgradedSinceBackup = lastBackupSchema != null && lastBackupSchema < currentSchema
+            val backupReminderDue = lastBackupAt == null || (daysSinceBackup != null && daysSinceBackup >= 30) || schemaUpgradedSinceBackup
+            JSObject()
+                .put("appLockEnabled", lockEnabled)
+                .put("graceSeconds", graceSeconds)
+                .put("biometricAvailable", canAuthenticate)
+                .put("lastBackupAtUtcMillis", lastBackupAt ?: org.json.JSONObject.NULL)
+                .put("lastBackupSchemaVersion", lastBackupSchema ?: org.json.JSONObject.NULL)
+                .put("currentSchemaVersion", currentSchema)
+                .put("daysSinceBackup", daysSinceBackup ?: org.json.JSONObject.NULL)
+                .put("schemaUpgradedSinceBackup", schemaUpgradedSinceBackup)
+                .put("backupReminderDue", backupReminderDue)
+        }
+    }
+
+    @PluginMethod
+    fun setAppLockSettings(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", false) ?: false
+        val graceSeconds = (call.getInt("graceSeconds", 60) ?: 60).coerceIn(0, 600)
+        val prefs = context.getSharedPreferences(SECURITY_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        prefs.edit()
+            .putBoolean(PREF_APP_LOCK_ENABLED, enabled)
+            .putInt(PREF_APP_LOCK_GRACE_SECONDS, graceSeconds)
+            .apply()
+        getAppSecuritySettings(call)
+    }
+
+    @PluginMethod
+    fun recordCreditCardPayment(call: PluginCall) {
+        runDb(call, notifyChanged = true) {
+            val fromAccountId = call.requireString("fromAccountId")
+            val toCardAccountId = call.requireString("toCardAccountId")
+            val amountMinor = call.requireLong("amountMinor")
+            val transactionAt = call.optionalLong("transactionAt") ?: System.currentTimeMillis()
+            val description = call.getString("description")?.takeIf { it.isNotBlank() } ?: "Pago de tarjeta de crédito"
+            require(fromAccountId != toCardAccountId) { "La cuenta origen y la tarjeta deben ser distintas." }
+            require(amountMinor > 0L) { "El monto debe ser mayor a cero." }
+
+            val debitTx = repository.createTransaction(
+                CreateTransactionInput(
+                    accountId = fromAccountId,
+                    direction = TransactionDirection.DEBIT,
+                    type = TransactionType.TRANSFER,
+                    amountMinor = amountMinor,
+                    description = description,
+                    transactionAt = transactionAt,
+                    status = TransactionStatus.CONFIRMED,
+                    sourceType = "MANUAL_TRANSFER",
+                ),
+            )
+            val creditTx = repository.createTransaction(
+                CreateTransactionInput(
+                    accountId = toCardAccountId,
+                    direction = TransactionDirection.CREDIT,
+                    type = TransactionType.TRANSFER,
+                    amountMinor = amountMinor,
+                    description = description,
+                    transactionAt = transactionAt,
+                    status = TransactionStatus.CONFIRMED,
+                    sourceType = "MANUAL_TRANSFER",
+                ),
+            )
+            JSObject()
+                .put("ok", true)
+                .put("debitTransactionId", debitTx.id)
+                .put("creditTransactionId", creditTx.id)
+        }
+    }
+
     internal fun emitTransactionsChanged() {
         notifyListeners(EVENT_TRANSACTIONS_CHANGED, JSObject())
     }
@@ -1212,6 +1339,11 @@ class FinanceBridgePlugin : Plugin() {
             .put("currentBalanceMinor", currentBalanceMinor)
             .put("currency", currency)
             .put("archived", archived)
+            .put("billingClosingDay", billingClosingDay ?: org.json.JSONObject.NULL)
+            .put("paymentDueDay", paymentDueDay ?: org.json.JSONObject.NULL)
+            .put("statementBalanceMinor", statementBalanceMinor ?: org.json.JSONObject.NULL)
+            .put("statementCycleStartUtcMillis", statementCycleStartUtcMillis ?: org.json.JSONObject.NULL)
+            .put("statementCycleEndUtcMillis", statementCycleEndUtcMillis ?: org.json.JSONObject.NULL)
 
     private fun CategoryRecord.toJsObject(): JSObject =
         JSObject()
@@ -1257,6 +1389,11 @@ class FinanceBridgePlugin : Plugin() {
         const val EVENT_TRANSACTIONS_CHANGED = "transactionsChanged"
         const val EVENT_OPEN_PENDING_EVENT = "openPendingEvent"
         const val EVENT_BACK_PRESSED = "backPressed"
+        const val SECURITY_PREFS_NAME = "personal_finance_ui_security"
+        const val PREF_APP_LOCK_ENABLED = "app_lock_enabled"
+        const val PREF_APP_LOCK_GRACE_SECONDS = "app_lock_grace_seconds"
+        const val SETTING_LAST_BACKUP_AT = "last_backup_at"
+        const val SETTING_LAST_BACKUP_SCHEMA_VERSION = "last_backup_schema_version"
         private val activeInstances = CopyOnWriteArrayList<WeakReference<FinanceBridgePlugin>>()
 
         @Volatile

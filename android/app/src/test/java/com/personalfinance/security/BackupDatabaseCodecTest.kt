@@ -51,4 +51,25 @@ class BackupDatabaseCodecTest {
         assertEquals(2, restoredBanks.size)
         assertEquals(1, restoredBanks.count { it.code.equals("CASH", ignoreCase = true) })
     }
+
+    @Test
+    fun `snapshotVersion 1 and 2 are accepted and upgraded idempotently to v2`() {
+        assertEquals(2, BackupDatabaseCodec.SNAPSHOT_VERSION)
+        assertTrue(BackupDatabaseCodec.isSnapshotVersionSupported(1))
+        assertTrue(BackupDatabaseCodec.isSnapshotVersionSupported(2))
+        assertEquals(2, BackupDatabaseCodec.upgradeSnapshotVersion(1))
+        assertEquals(2, BackupDatabaseCodec.upgradeSnapshotVersion(2))
+        assertTrue(!BackupDatabaseCodec.isSnapshotVersionSupported(0))
+        assertTrue(!BackupDatabaseCodec.isSnapshotVersionSupported(99))
+    }
+
+    @Test
+    fun `validateBillingDay accepts 1 to 31 and defaults invalid or missing values to null`() {
+        assertEquals(null, BackupDatabaseCodec.validateBillingDay(null))
+        assertEquals(null, BackupDatabaseCodec.validateBillingDay(0))
+        assertEquals(null, BackupDatabaseCodec.validateBillingDay(32))
+        assertEquals(1, BackupDatabaseCodec.validateBillingDay(1))
+        assertEquals(15, BackupDatabaseCodec.validateBillingDay(15))
+        assertEquals(31, BackupDatabaseCodec.validateBillingDay(31))
+    }
 }
