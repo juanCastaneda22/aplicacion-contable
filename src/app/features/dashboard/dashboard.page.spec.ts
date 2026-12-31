@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { vi } from 'vitest';
 import { FinanceBridgeWeb } from '../../core/plugins/finance-bridge.plugin';
 import { FINANCE_BRIDGE_TOKEN } from '../../core/services/finance-bridge.service';
@@ -317,5 +317,68 @@ describe('DashboardPage', () => {
     // Format helpers for GOOGLE_WALLET display
     expect(bankLabel('GOOGLE_WALLET')).toBe('Google Wallet');
     expect(bankShortCode('GOOGLE_WALLET')).toBe('GW');
+  });
+
+  it('shows open pending count for tax year in R4 card and navigates to credit card consumption drill-down', async () => {
+    await webBridge.createAccount({
+      bankCode: 'NU',
+      name: 'Tarjeta Nu',
+      type: 'CREDIT_CARD',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    vi.spyOn(webBridge, 'getPendingNotificationEvents').mockResolvedValue({
+      events: [
+        {
+          id: 'ev-2026-1',
+          bankCode: 'NU',
+          bankName: 'Nu',
+          packageName: 'com.nu.production',
+          sourceIdentifier: 'k-2026-1',
+          detectedDirection: 'CREDIT',
+          detectedType: 'INCOME',
+          detectedAmountMinor: 5_000_000,
+          suggestedAccountId: null,
+          suggestedCategoryId: null,
+          productHint: null,
+          redactedSummary: 'Ingreso pendiente 2026',
+          reference: null,
+          reason: 'CONFIRMATION_REQUIRED',
+          status: 'PENDING',
+          resolvedTransactionId: null,
+          notificationId: 1001,
+          postedAtUtcMillis: Date.parse('2026-08-15T15:00:00.000Z'),
+          missingFields: [],
+        },
+      ],
+    });
+    const router = TestBed.inject(Router);
+    const navSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+
+    const fixture = TestBed.createComponent(DashboardPage);
+    const component = fixture.componentInstance;
+    component.selectedYear.set(2026);
+    component.selectedMonth.set(7);
+    await component.loadDashboard();
+    component.taxDetailsOpen.set(true);
+    fixture.detectChanges();
+
+    expect(component.openPendingForTaxYear()).toBe(1);
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="annual-tax-pending-warning"]')?.textContent,
+    ).toContain('Hay 1 pendiente(s) sin confirmar en 2026');
+
+    component.navigateToAnnualCreditCardConsumptions(2026);
+    expect(navSpy).toHaveBeenCalledWith(['/tabs/transactions'], {
+      queryParams: {
+        accountType: 'CREDIT_CARD',
+        types: 'EXPENSE,REFUND',
+        status: 'CONFIRMED',
+        fromDate: '2026-01-01',
+        toDate: '2026-12-31',
+        includeArchived: '1',
+        resetFilters: '1',
+      },
+    });
   });
 });

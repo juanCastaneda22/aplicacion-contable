@@ -194,4 +194,78 @@ describe('TransactionsPage', () => {
     await component.onSearch('m9876');
     expect(component.transactions()).toHaveLength(1);
   });
+
+  it('paginates incrementally in batches of 100 and applies credit card drill-down query params', async () => {
+    const card = await webBridge.createAccount({
+      bankCode: 'NU',
+      name: 'Tarjeta Nu',
+      type: 'CREDIT_CARD',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    const savings = await webBridge.createAccount({
+      bankCode: 'NU',
+      name: 'Cuenta Nu',
+      type: 'SAVINGS',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    const baseTime = Date.parse('2026-05-01T15:00:00.000Z');
+    for (let i = 0; i < 105; i++) {
+      await webBridge.createTransaction({
+        accountId: card.id,
+        direction: 'DEBIT',
+        type: 'EXPENSE',
+        amountMinor: 100_000,
+        description: `Compra TC ${i}`,
+        transactionAt: baseTime + i * 60_000,
+      });
+    }
+    await webBridge.createTransaction({
+      accountId: card.id,
+      direction: 'CREDIT',
+      type: 'TRANSFER',
+      amountMinor: 500_000,
+      description: 'Abono tarjeta',
+      transactionAt: baseTime + 200 * 60_000,
+    });
+    await webBridge.createTransaction({
+      accountId: savings.id,
+      direction: 'DEBIT',
+      type: 'EXPENSE',
+      amountMinor: 200_000,
+      description: 'Gasto ahorros',
+      transactionAt: baseTime + 201 * 60_000,
+    });
+
+    const initialMap = convertToParamMap({
+      accountType: 'CREDIT_CARD',
+      types: 'EXPENSE,REFUND',
+      status: 'CONFIRMED',
+      fromDate: '2026-01-01',
+      toDate: '2026-12-31',
+      resetFilters: '1',
+    });
+    TestBed.overrideProvider(ActivatedRoute, {
+      useValue: {
+        snapshot: { queryParamMap: initialMap },
+        queryParamMap: new BehaviorSubject(initialMap).asObservable(),
+      },
+    });
+
+    const fixture = TestBed.createComponent(TransactionsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+
+    expect(component.filterAccountType).toBe('CREDIT_CARD');
+    expect(component.filterTypes).toEqual(['EXPENSE', 'REFUND']);
+    expect(component.hasMorePages()).toBe(true);
+    expect(component.transactions().length).toBe(98);
+
+    const completeMock = vi.fn();
+    await component.loadNextPage({ target: { complete: completeMock } } as unknown as CustomEvent);
+    expect(completeMock).toHaveBeenCalledTimes(1);
+    expect(component.transactions().length).toBe(105);
+    expect(component.hasMorePages()).toBe(false);
+  });
 });

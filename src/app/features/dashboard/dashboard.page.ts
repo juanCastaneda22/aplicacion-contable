@@ -471,6 +471,12 @@ Chart.register(
                     }
                   </div>
 
+                  @if (openPendingForTaxYear() > 0) {
+                    <p class="tax-meta warn tabular-nums" data-testid="annual-tax-pending-warning">
+                      Hay {{ openPendingForTaxYear() }} pendiente(s) sin confirmar en {{ tax.taxYear }}.
+                    </p>
+                  }
+
                   <button
                     type="button"
                     class="tax-detail-toggle"
@@ -515,15 +521,26 @@ Chart.register(
                         </p>
                       }
 
-                      <ion-button
-                        size="small"
-                        fill="outline"
-                        (click)="navigateToAnnualIncomes(tax.taxYear)"
-                        data-testid="view-annual-incomes-btn"
-                      >
-                        <ion-icon slot="start" name="document-text-outline"></ion-icon>
-                        Ver ingresos de {{ tax.taxYear }}
-                      </ion-button>
+                      <div class="tax-drilldown-actions">
+                        <ion-button
+                          size="small"
+                          fill="outline"
+                          (click)="navigateToAnnualIncomes(tax.taxYear)"
+                          data-testid="view-annual-incomes-btn"
+                        >
+                          <ion-icon slot="start" name="document-text-outline"></ion-icon>
+                          Ver ingresos de {{ tax.taxYear }}
+                        </ion-button>
+                        <ion-button
+                          size="small"
+                          fill="outline"
+                          (click)="navigateToAnnualCreditCardConsumptions(tax.taxYear)"
+                          data-testid="view-annual-cc-btn"
+                        >
+                          <ion-icon slot="start" name="document-text-outline"></ion-icon>
+                          Consumos TC {{ tax.taxYear }}
+                        </ion-button>
+                      </div>
 
                       <p class="tax-disclaimer">
                         <strong>Aviso informativo:</strong> Estos topes corresponden al <strong>año gravable {{ tax.taxYear }}</strong>
@@ -959,6 +976,12 @@ Chart.register(
         flex-direction: column;
         gap: 8px;
       }
+      .tax-drilldown-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 4px 0;
+      }
       .tax-banks {
         display: flex;
         flex-direction: column;
@@ -1032,6 +1055,7 @@ export class DashboardPage implements OnInit, AfterViewInit, OnDestroy {
   readonly annualTaxSummary = signal<AnnualIncomeTaxSummary | null>(null);
   readonly taxDetailsOpen = signal<boolean>(false);
   readonly openPendingCount = signal<number>(0);
+  readonly openPendingForTaxYear = signal<number>(0);
   readonly loading = signal<boolean>(false);
   readonly loadError = signal<string | null>(null);
 
@@ -1129,6 +1153,17 @@ export class DashboardPage implements OnInit, AfterViewInit, OnDestroy {
     });
   }
 
+  navigateToAnnualCreditCardConsumptions(taxYear: number): void {
+    this.navigateToTransactions({
+      accountType: 'CREDIT_CARD',
+      types: 'EXPENSE,REFUND',
+      status: 'CONFIRMED',
+      fromDate: `${taxYear}-01-01`,
+      toDate: `${taxYear}-12-31`,
+      includeArchived: '1',
+    });
+  }
+
   navigateToCategory(categoryId: string): void {
     if (categoryId === 'uncategorized') {
       this.navigateToPeriodTransactions({ type: 'EXPENSE' });
@@ -1184,11 +1219,17 @@ export class DashboardPage implements OnInit, AfterViewInit, OnDestroy {
     try {
       const bounds = monthBoundsUtc(this.selectedYear(), this.selectedMonth());
       const targetTaxYear = this.selectedYear();
-      const [data, pendingCount, taxSummary] = await Promise.all([
+      const [data, pendingCount, taxSummary, pendingEvents] = await Promise.all([
         this.bridge.getDashboard(bounds),
         this.bridge.getOpenPendingCount(),
         this.bridge.getAnnualIncomeTaxSummary(targetTaxYear),
+        this.bridge.getPendingNotificationEvents().catch(() => []),
       ]);
+      const pendingInYear = pendingEvents.filter((ev) => {
+        const y = new Date(ev.postedAtUtcMillis - 5 * 60 * 60 * 1000).getUTCFullYear();
+        return y === targetTaxYear;
+      }).length;
+      this.openPendingForTaxYear.set(pendingInYear);
       // Distinct colors for "Sin categoría" (#9CA3AF) vs "Otros gastos" (#6366F1).
       const normalizedCategories = data.expensesByCategory.map((c) => {
         if (c.categoryId === 'uncategorized') {

@@ -14,6 +14,8 @@ import {
   IonFabButton,
   IonHeader,
   IonIcon,
+  IonInfiniteScroll,
+  IonInfiniteScrollContent,
   IonInput,
   IonItem,
   IonLabel,
@@ -57,6 +59,7 @@ import {
 import { Subscription } from 'rxjs';
 import {
   Account,
+  AccountType,
   BankCode,
   Category,
   Transaction,
@@ -123,6 +126,8 @@ interface GroupedTransactions {
     IonBadge,
     IonModal,
     IonInput,
+    IonInfiniteScroll,
+    IonInfiniteScrollContent,
     IonSelect,
     IonSelectOption,
   ],
@@ -305,6 +310,17 @@ interface GroupedTransactions {
               </ion-list>
             </div>
           }
+
+          <ion-infinite-scroll
+            [disabled]="!hasMorePages()"
+            (ionInfinite)="loadNextPage($event)"
+            data-testid="tx-infinite-scroll"
+          >
+            <ion-infinite-scroll-content
+              loadingSpinner="crescent"
+              loadingText="Cargando más movimientos..."
+            ></ion-infinite-scroll-content>
+          </ion-infinite-scroll>
         }
       </div>
 
@@ -709,6 +725,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
   readonly pendingCount = signal<number>(0);
   readonly activeAdvancedFilters = signal<number>(0);
   readonly hasAnyTransactions = signal<boolean>(false);
+  readonly hasMorePages = signal<boolean>(false);
+  private readonly pageSize = 100;
+  private currentOffset = 0;
   readonly filtersOpen = signal(false);
   readonly modalOpen = signal(false);
   readonly saving = signal(false);
@@ -769,8 +788,10 @@ export class TransactionsPage implements OnInit, OnDestroy {
   searchText = '';
   filterBank?: BankCode;
   filterAccountId?: string;
+  filterAccountType?: AccountType;
   filterCategoryId?: string;
   filterType?: TransactionType;
+  filterTypes?: TransactionType[];
   filterStatus?: TransactionStatus;
   filterFromDate = '';
   filterToDate = '';
@@ -875,27 +896,75 @@ export class TransactionsPage implements OnInit, OnDestroy {
 
   async loadTransactions(): Promise<void> {
     this.activeAdvancedFilters.set(this.countAdvancedFilters());
-    const filters: TransactionFilters = {
+    this.currentOffset = 0;
+    const rawList = await this.bridge.getTransactions(this.buildBaseQuery(0));
+    const filtered = this.applyClientSideMultiFilters(rawList);
+    this.transactions.set(filtered);
+    this.currentOffset = rawList.length;
+    this.hasMorePages.set(rawList.length === this.pageSize);
+    if (filtered.length > 0) {
+      this.hasAnyTransactions.set(true);
+    } else if (this.hasAnyActiveFilters()) {
+      const all = await this.bridge.getTransactions({
+        includeArchivedAccounts: this.filterIncludeArchived,
+        limit: 1,
+      });
+      this.hasAnyTransactions.set(all.length > 0);
+    } else {
+      this.hasAnyTransactions.set(false);
+    }
+  }
+
+  async loadNextPage(event: CustomEvent): Promise<void> {
+    try {
+      const rawNext = await this.bridge.getTransactions(this.buildBaseQuery(this.currentOffset));
+      const nextFiltered = this.applyClientSideMultiFilters(rawNext);
+      if (nextFiltered.length > 0) {
+        const existingIds = new Set(this.transactions().map((t) => t.id));
+        this.transactions.set([
+          ...this.transactions(),
+          ...nextFiltered.filter((t) => !existingIds.has(t.id)),
+        ]);
+      }
+      this.currentOffset += rawNext.length;
+      this.hasMorePages.set(rawNext.length === this.pageSize);
+    } finally {
+      const target = event.target as { complete?: () => void } | null;
+      target?.complete?.();
+    }
+  }
+
+  private buildBaseQuery(offset: number): TransactionFilters {
+    return {
       bankCode: this.filterBank,
       accountId: this.filterAccountId,
       categoryId: this.filterCategoryId,
-      type: this.filterType,
+      type: this.filterTypes && this.filterTypes.length > 0 ? undefined : this.filterType,
       status: this.filterStatus,
       search: this.searchText.trim() || undefined,
       fromUtcMillis: this.filterFromDate ? bogotaStartOfDayUtc(this.filterFromDate) : undefined,
       toUtcMillis: this.filterToDate ? bogotaEndOfDayUtc(this.filterToDate) : undefined,
       includeArchivedAccounts: this.filterIncludeArchived,
+      limit: this.pageSize,
+      offset,
     };
-    const list = await this.bridge.getTransactions(filters);
-    this.transactions.set(list);
-    if (list.length > 0) {
-      this.hasAnyTransactions.set(true);
-    } else if (this.hasAnyActiveFilters()) {
-      const all = await this.bridge.getTransactions({ includeArchivedAccounts: this.filterIncludeArchived });
-      this.hasAnyTransactions.set(all.length > 0);
-    } else {
-      this.hasAnyTransactions.set(false);
+  }
+
+  private applyClientSideMultiFilters(list: Transaction[]): Transaction[] {
+    let result = list;
+    if (this.filterAccountType) {
+      const matchingIds = new Set(
+        this.accounts()
+          .filter((a) => a.type === this.filterAccountType)
+          .map((a) => a.id),
+      );
+      result = result.filter((tx) => matchingIds.has(tx.accountId));
     }
+    if (this.filterTypes && this.filterTypes.length > 0) {
+      const allowed = new Set(this.filterTypes);
+      result = result.filter((tx) => allowed.has(tx.type));
+    }
+    return result;
   }
 
   async onToggleIncludeArchived(checked: boolean): Promise<void> {
@@ -907,8 +976,10 @@ export class TransactionsPage implements OnInit, OnDestroy {
     return Boolean(
       this.filterBank ||
         this.filterAccountId ||
+        this.filterAccountType ||
         this.filterCategoryId ||
         this.filterType ||
+        (this.filterTypes && this.filterTypes.length > 0) ||
         this.filterStatus ||
         this.filterFromDate ||
         this.filterToDate ||
@@ -952,8 +1023,10 @@ export class TransactionsPage implements OnInit, OnDestroy {
   async clearFilters(): Promise<void> {
     this.filterBank = undefined;
     this.filterAccountId = undefined;
+    this.filterAccountType = undefined;
     this.filterCategoryId = undefined;
     this.filterType = undefined;
+    this.filterTypes = undefined;
     this.filterStatus = undefined;
     this.filterFromDate = '';
     this.filterToDate = '';
@@ -1297,7 +1370,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
     const reset = params.get('resetFilters') === '1';
     const st = params.get('status');
     const type = params.get('type');
+    const typesParam = params.get('types');
     const accountId = params.get('accountId');
+    const accountType = params.get('accountType');
     const categoryId = params.get('categoryId');
     const fromDate = params.get('fromDate');
     const toDate = params.get('toDate');
@@ -1308,7 +1383,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
       !reset &&
       !st &&
       !type &&
+      !typesParam &&
       !accountId &&
+      !accountType &&
       !categoryId &&
       !fromDate &&
       !toDate &&
@@ -1320,8 +1397,10 @@ export class TransactionsPage implements OnInit, OnDestroy {
     if (reset) {
       this.filterBank = undefined;
       this.filterAccountId = undefined;
+      this.filterAccountType = undefined;
       this.filterCategoryId = undefined;
       this.filterType = undefined;
+      this.filterTypes = undefined;
       this.filterStatus = undefined;
       this.filterFromDate = '';
       this.filterToDate = '';
@@ -1334,8 +1413,21 @@ export class TransactionsPage implements OnInit, OnDestroy {
     if (type === 'INCOME' || type === 'EXPENSE' || type === 'TRANSFER' || type === 'REFUND' || type === 'ADJUSTMENT') {
       this.filterType = type;
     }
+    if (typesParam) {
+      const validTypes = new Set<TransactionType>(['INCOME', 'EXPENSE', 'TRANSFER', 'REFUND', 'ADJUSTMENT']);
+      const parsed = typesParam
+        .split(',')
+        .map((t) => t.trim().toUpperCase() as TransactionType)
+        .filter((t) => validTypes.has(t));
+      if (parsed.length > 0) {
+        this.filterTypes = parsed;
+      }
+    }
     if (accountId) {
       this.filterAccountId = accountId;
+    }
+    if (accountType === 'SAVINGS' || accountType === 'DEPOSIT' || accountType === 'CREDIT_CARD' || accountType === 'CASH') {
+      this.filterAccountType = accountType;
     }
     if (categoryId) {
       this.filterCategoryId = categoryId;
@@ -1371,7 +1463,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
     let count = 0;
     if (this.filterBank) count++;
     if (this.filterAccountId) count++;
+    if (this.filterAccountType) count++;
     if (this.filterCategoryId) count++;
+    if (this.filterTypes && this.filterTypes.length > 0) count++;
     if (this.filterFromDate) count++;
     if (this.filterToDate) count++;
     if (this.filterIncludeArchived) count++;
