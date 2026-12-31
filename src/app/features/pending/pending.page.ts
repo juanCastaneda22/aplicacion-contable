@@ -23,6 +23,7 @@ import {
   IonSelect,
   IonSelectOption,
   IonTitle,
+  IonToggle,
   IonToolbar,
   NavController,
   ToastController,
@@ -56,6 +57,7 @@ import { Subscription } from 'rxjs';
 import {
   Account,
   Category,
+  ClassificationRule,
   PendingNotificationEvent,
   Transaction,
   TransactionDirection,
@@ -106,6 +108,7 @@ import {
     IonInput,
     IonSelect,
     IonSelectOption,
+    IonToggle,
   ],
   template: `
     <ion-header>
@@ -145,6 +148,18 @@ import {
             <span class="tabular-nums" data-testid="pending-total-label">
               {{ totalOpenCount() }} {{ totalOpenCount() === 1 ? 'pendiente abierto' : 'pendientes abiertos' }}
             </span>
+            @if (readyDraftEvents().length > 0) {
+              <ion-button
+                size="small"
+                fill="solid"
+                color="primary"
+                [disabled]="batchApproving()"
+                (click)="approveReadyDrafts()"
+                data-testid="batch-approve-btn"
+              >
+                Aprobar listos ({{ readyDraftEvents().length }})
+              </ion-button>
+            }
           </div>
 
           @if (pendingEvents().length > 0) {
@@ -266,10 +281,13 @@ import {
                   }
                 </div>
 
-                @if (ev.isPossibleSelfTransfer) {
+                @if (ev.isPossibleSelfTransfer || ev.reason === 'POSSIBLE_TRANSFER') {
                   <ion-card color="warning" class="status-banner">
                     <ion-card-content>
-                      <span>Posible transferencia entre tus cuentas propias. Verifica el tipo antes de aceptar.</span>
+                      <span>
+                        Posible transferencia entre tus cuentas propias. Si la confirmas como ingreso,
+                        se sumará al tope anual DIAN de ingresos brutos (1.400 UVT).
+                      </span>
                     </ion-card-content>
                   </ion-card>
                 }
@@ -374,6 +392,40 @@ import {
                   </div>
                 }
 
+                @if (inlineRuleSuggestion(); as suggestion) {
+                  <div class="inline-opt-in">
+                    <ion-chip
+                      [color]="rememberCategoryRule ? 'primary' : 'medium'"
+                      [outline]="!rememberCategoryRule"
+                      (click)="rememberCategoryRule = !rememberCategoryRule"
+                      data-testid="remember-rule-chip"
+                    >
+                      <ion-icon name="pricetag-outline"></ion-icon>
+                      <ion-label>
+                        Recordar siempre «{{ suggestion.pattern }}» → {{ suggestion.categoryName }}
+                      </ion-label>
+                    </ion-chip>
+                  </div>
+                }
+
+                @if (shouldOfferCalibration(ev)) {
+                  <div class="grouped-card calibration-card">
+                    <ion-list lines="none">
+                      <ion-item>
+                        <ion-label class="ion-text-wrap">
+                          <h3>Guardar muestra ofuscada para calibración</h3>
+                          <p>Anonimiza montos, nombres y números. Nunca activa reglas automáticamente.</p>
+                        </ion-label>
+                        <ion-toggle
+                          slot="end"
+                          [(ngModel)]="saveObfuscatedSample"
+                          data-testid="save-calibration-toggle"
+                        ></ion-toggle>
+                      </ion-item>
+                    </ion-list>
+                  </div>
+                }
+
                 @if (completeError()) {
                   <p class="error-text">{{ completeError() }}</p>
                 }
@@ -381,15 +433,38 @@ import {
             </ion-content>
             @if (ev.status === 'PENDING') {
               <ion-footer class="ion-padding review-footer">
-                <ion-button
-                  expand="block"
-                  color="primary"
-                  [disabled]="savingReview() || !canConfirmReview()"
-                  (click)="submitCompleteEvent()"
-                  data-testid="confirm-review-btn"
-                >
-                  {{ confirmButtonLabel() }}
-                </ion-button>
+                @if (ev.isPossibleSelfTransfer || ev.reason === 'POSSIBLE_TRANSFER') {
+                  <ion-button
+                    expand="block"
+                    color="primary"
+                    [disabled]="savingReview() || !reviewAmountMinor() || !completeAccountId"
+                    (click)="confirmAsSelfTransfer()"
+                    data-testid="confirm-self-transfer-btn"
+                  >
+                    Vincular como transferencia propia
+                  </ion-button>
+                  <ion-button
+                    expand="block"
+                    fill="outline"
+                    color="warning"
+                    class="ion-margin-top"
+                    [disabled]="savingReview() || !canConfirmReview()"
+                    (click)="submitCompleteEvent()"
+                    data-testid="confirm-review-btn"
+                  >
+                    Confirmar como ingreso (afecta tope DIAN)
+                  </ion-button>
+                } @else {
+                  <ion-button
+                    expand="block"
+                    color="primary"
+                    [disabled]="savingReview() || !canConfirmReview()"
+                    (click)="submitCompleteEvent()"
+                    data-testid="confirm-review-btn"
+                  >
+                    {{ confirmButtonLabel() }}
+                  </ion-button>
+                }
                 <div class="secondary-actions">
                   <ion-button fill="clear" color="danger" (click)="confirmDiscardEvent(ev)">
                     Descartar
@@ -422,10 +497,21 @@ import {
         padding-bottom: 24px;
       }
       .summary-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
         font-size: 13px;
         font-weight: 600;
         color: var(--app-text-secondary);
         margin: 4px 4px 10px;
+      }
+      .inline-opt-in {
+        margin: 6px 0 8px;
+      }
+      .calibration-card {
+        margin: 8px 0 4px;
       }
       .section-label {
         font-size: 12px;
@@ -542,11 +628,13 @@ export class PendingPage implements OnInit, OnDestroy {
   readonly returnTo = signal<string>('/tabs/dashboard');
   readonly accounts = signal<Account[]>([]);
   readonly categories = signal<Category[]>([]);
+  readonly rules = signal<ClassificationRule[]>([]);
   readonly pendingEvents = signal<PendingNotificationEvent[]>([]);
   readonly pendingTransactions = signal<Transaction[]>([]);
   readonly completingEvent = signal<PendingNotificationEvent | null>(null);
   readonly completeError = signal<string | null>(null);
   readonly savingReview = signal<boolean>(false);
+  readonly batchApproving = signal<boolean>(false);
   readonly categoryPickerOpen = signal<boolean>(false);
 
   completeAmount = '';
@@ -555,6 +643,8 @@ export class PendingPage implements OnInit, OnDestroy {
   completeType: TransactionType | '' = '';
   completeAccountId = '';
   completeCategoryId = '';
+  rememberCategoryRule = false;
+  saveObfuscatedSample = false;
 
   readonly formatCopMinor = formatCopMinor;
   readonly formatBogotaDateTime = formatBogotaDateTime;
@@ -571,6 +661,20 @@ export class PendingPage implements OnInit, OnDestroy {
 
   readonly totalOpenCount = computed(
     () => this.pendingEvents().length + this.unlinkedPendingTransactions().length,
+  );
+
+  readonly readyDraftEvents = computed(() =>
+    this.pendingEvents().filter(
+      (ev) =>
+        ev.status === 'PENDING' &&
+        !ev.isPossibleSelfTransfer &&
+        ev.reason !== 'POSSIBLE_TRANSFER' &&
+        Boolean(ev.suggestedAccountId) &&
+        Boolean(ev.detectedAmountMinor && ev.detectedAmountMinor > 0) &&
+        Boolean(ev.detectedDirection) &&
+        Boolean(ev.detectedType) &&
+        Boolean(ev.suggestedCategoryId),
+    ),
   );
 
   readonly accountsForCompletingBank = computed(() => {
@@ -656,17 +760,81 @@ export class PendingPage implements OnInit, OnDestroy {
   }
 
   async refreshData(): Promise<void> {
-    const [accounts, categories, pendingTxs, pendingEvents] = await Promise.all([
+    const [accounts, categories, rules, pendingTxs, pendingEvents] = await Promise.all([
       this.bridge.getAccounts(false),
       this.bridge.getCategories(),
+      this.bridge.getClassificationRules().catch(() => [] as ClassificationRule[]),
       this.bridge.getTransactions({ status: 'PENDING' }),
       this.bridge.getPendingNotificationEvents(),
     ]);
     this.accounts.set(accounts);
     this.categories.set(categories);
+    this.rules.set(rules);
     this.pendingTransactions.set(pendingTxs);
     this.pendingEvents.set(pendingEvents);
     await this.tryAutoOpenRequestedEvent();
+  }
+
+  shouldOfferCalibration(ev: PendingNotificationEvent): boolean {
+    return (
+      ev.reason === 'UNVALIDATED_FORMAT' ||
+      ev.reason === 'SMS_CONFIRMATION_REQUIRED' ||
+      ev.reason === 'GOOGLE_WALLET_REVIEW' ||
+      ev.bankCode === 'GOOGLE_WALLET'
+    );
+  }
+
+  inlineRuleSuggestion(): { pattern: string; categoryId: string; categoryName: string } | null {
+    const ev = this.completingEvent();
+    if (!ev || !this.completeCategoryId || this.completeType === 'TRANSFER') return null;
+    if (ev.suggestedCategoryId === this.completeCategoryId) return null;
+    const rawCandidate = (ev.senderName || this.completeDescription || '').trim();
+    const pattern = rawCandidate.replace(/\s+/g, ' ').slice(0, 40).trim();
+    if (pattern.length < 3) return null;
+    const normalized = pattern.toLowerCase();
+    const alreadyExists = this.rules().some((r) => r.pattern.toLowerCase() === normalized);
+    if (alreadyExists) return null;
+    const categoryName = this.categories().find((c) => c.id === this.completeCategoryId)?.name;
+    if (!categoryName) return null;
+    return { pattern, categoryId: this.completeCategoryId, categoryName };
+  }
+
+  async approveReadyDrafts(): Promise<void> {
+    const drafts = this.readyDraftEvents();
+    if (drafts.length === 0 || this.batchApproving()) return;
+    this.batchApproving.set(true);
+    let approved = 0;
+    try {
+      for (const ev of drafts) {
+        const res = await this.bridge.resolvePendingNotificationEvent({
+          id: ev.id,
+          amountMinor: ev.detectedAmountMinor ?? undefined,
+          accountId: ev.suggestedAccountId ?? undefined,
+          direction: ev.detectedDirection ?? undefined,
+          type: ev.detectedType ?? undefined,
+          categoryId: ev.suggestedCategoryId ?? undefined,
+          description: ev.redactedSummary,
+        });
+        if (res.status === 'RESOLVED') approved++;
+      }
+      await this.refreshData();
+      const toast = await this.toastCtrl.create({
+        message: `${approved} movimiento(s) aprobado(s) en lote`,
+        duration: 2800,
+        color: 'success',
+      });
+      await toast.present();
+    } finally {
+      this.batchApproving.set(false);
+    }
+  }
+
+  async confirmAsSelfTransfer(): Promise<void> {
+    this.completeType = 'TRANSFER';
+    this.completeDirection = this.completingEvent()?.detectedDirection ?? 'CREDIT';
+    this.completeCategoryId = '';
+    this.rememberCategoryRule = false;
+    await this.submitCompleteEvent();
   }
 
   onReviewAmountInput(value: string): void {
@@ -771,6 +939,8 @@ export class PendingPage implements OnInit, OnDestroy {
           : '');
     this.completeAccountId = ev.suggestedAccountId ?? '';
     this.completeCategoryId = ev.suggestedCategoryId ?? '';
+    this.rememberCategoryRule = false;
+    this.saveObfuscatedSample = false;
     this.reviewInitialSnapshot = {
       amount: this.completeAmount,
       description: this.completeDescription,
@@ -865,6 +1035,37 @@ export class PendingPage implements OnInit, OnDestroy {
         return;
       }
 
+      const ruleSuggestion = this.inlineRuleSuggestion();
+      if (this.rememberCategoryRule && ruleSuggestion) {
+        await this.bridge
+          .createClassificationRule({
+            pattern: ruleSuggestion.pattern,
+            matchType: 'CONTAINS',
+            categoryId: ruleSuggestion.categoryId,
+            priority: 95,
+          })
+          .catch(() => undefined);
+      }
+
+      if (this.saveObfuscatedSample && this.shouldOfferCalibration(ev)) {
+        const classifiedAs =
+          this.completeType === 'INCOME' ||
+          this.completeType === 'EXPENSE' ||
+          this.completeType === 'TRANSFER' ||
+          this.completeType === 'REFUND'
+            ? this.completeType
+            : 'EXPENSE';
+        await this.bridge
+          .recordPendingCalibrationSample({
+            packageName: ev.packageName,
+            bankHint: ev.bankCode,
+            redactedSummary: ev.redactedSummary,
+            classifiedAs,
+            postedAtUtcMillis: ev.postedAtUtcMillis,
+          })
+          .catch(() => undefined);
+      }
+
       const wasFromNotification = this.openedFromNotification;
       this.forceDismissReview = true;
       this.onCloseReviewModal();
@@ -914,6 +1115,17 @@ export class PendingPage implements OnInit, OnDestroy {
   }
 
   async onDismissEvent(ev: PendingNotificationEvent): Promise<void> {
+    if (this.saveObfuscatedSample && this.shouldOfferCalibration(ev)) {
+      await this.bridge
+        .recordPendingCalibrationSample({
+          packageName: ev.packageName,
+          bankHint: ev.bankCode,
+          redactedSummary: ev.redactedSummary,
+          classifiedAs: 'REJECTED',
+          postedAtUtcMillis: ev.postedAtUtcMillis,
+        })
+        .catch(() => undefined);
+    }
     await this.bridge.dismissPendingNotificationEvent(ev.id);
     this.forceDismissReview = true;
     this.onCloseReviewModal();

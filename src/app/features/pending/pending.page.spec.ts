@@ -263,4 +263,149 @@ describe('PendingPage', () => {
     comp.openCompleteModal(ocrMissingAmount);
     expect(comp.accountsForCompletingBank()).toHaveLength(2);
   });
+
+  it('saves obfuscated calibration sample only when opted in and classifies inline rule on confirm', async () => {
+    const acc = await mockBridge.createAccount({
+      bankCode: 'NEQUI',
+      name: 'Nequi Principal',
+      type: 'DEPOSIT',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    const ev = {
+      id: 'ev-cal-1',
+      bankCode: 'GOOGLE_WALLET',
+      bankName: 'Google Wallet',
+      packageName: 'com.google.android.apps.walletnfcrel',
+      sourceIdentifier: 'wallet:1',
+      detectedDirection: 'DEBIT' as const,
+      detectedType: 'EXPENSE' as const,
+      detectedAmountMinor: 4_500_000,
+      suggestedAccountId: acc.id,
+      suggestedCategoryId: null,
+      productHint: null,
+      redactedSummary: 'Café Juan Valdez $45.000',
+      senderName: 'Juan Valdez',
+      reference: null,
+      reason: 'GOOGLE_WALLET_REVIEW',
+      status: 'PENDING' as const,
+      resolvedTransactionId: null,
+      notificationId: 30001,
+      postedAtUtcMillis: Date.now(),
+      missingFields: [] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
+    };
+    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [ev] });
+    vi.spyOn(mockBridge, 'resolvePendingNotificationEvent').mockResolvedValue({
+      status: 'RESOLVED',
+      transactionId: 'tx-cal-1',
+      event: { ...ev, status: 'RESOLVED' },
+    });
+    const calibSpy = vi.spyOn(mockBridge, 'recordPendingCalibrationSample');
+    const ruleSpy = vi.spyOn(mockBridge, 'createClassificationRule');
+
+    const fixture = TestBed.createComponent(PendingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const comp = fixture.componentInstance;
+    comp.openCompleteModal(ev);
+    expect(comp.shouldOfferCalibration(ev)).toBe(true);
+    comp.completeCategoryId = 'exp-alimentacion';
+    expect(comp.inlineRuleSuggestion()?.pattern).toBe('Juan Valdez');
+    comp.rememberCategoryRule = true;
+    comp.saveObfuscatedSample = true;
+
+    await comp.submitCompleteEvent();
+
+    expect(ruleSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pattern: 'Juan Valdez',
+        matchType: 'CONTAINS',
+        categoryId: 'exp-alimentacion',
+      }),
+    );
+    expect(calibSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        packageName: 'com.google.android.apps.walletnfcrel',
+        classifiedAs: 'EXPENSE',
+      }),
+    );
+  });
+
+  it('promotes self-transfer confirmation for POSSIBLE_TRANSFER events and batch-approves only ready drafts', async () => {
+    const acc = await mockBridge.createAccount({
+      bankCode: 'NEQUI',
+      name: 'Nequi Principal',
+      type: 'DEPOSIT',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    const readyEv = {
+      id: 'ev-ready-1',
+      bankCode: 'NEQUI',
+      bankName: 'Nequi',
+      packageName: 'com.nequi.MobileApp',
+      sourceIdentifier: 'k-ready',
+      detectedDirection: 'DEBIT' as const,
+      detectedType: 'EXPENSE' as const,
+      detectedAmountMinor: 1_200_000,
+      suggestedAccountId: acc.id,
+      suggestedCategoryId: 'exp-alimentacion',
+      productHint: null,
+      redactedSummary: 'Compra D1',
+      reference: null,
+      reason: 'CONFIRMATION_REQUIRED',
+      status: 'PENDING' as const,
+      resolvedTransactionId: null,
+      notificationId: 30002,
+      postedAtUtcMillis: Date.now(),
+      missingFields: [] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
+    };
+    const transferEv = {
+      ...readyEv,
+      id: 'ev-transfer-1',
+      sourceIdentifier: 'k-transfer',
+      detectedDirection: 'CREDIT' as const,
+      detectedType: 'INCOME' as const,
+      suggestedCategoryId: null,
+      reason: 'POSSIBLE_TRANSFER',
+      isPossibleSelfTransfer: true,
+      redactedSummary: 'Traspaso desde Nu',
+      notificationId: 30003,
+    };
+    const incompleteEv = {
+      ...readyEv,
+      id: 'ev-incomplete-1',
+      sourceIdentifier: 'k-inc',
+      detectedAmountMinor: null,
+      reason: 'MISSING_AMOUNT',
+      missingFields: ['AMOUNT'] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
+      notificationId: 30004,
+    };
+    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({
+      events: [readyEv, transferEv, incompleteEv],
+    });
+    const resolveSpy = vi.spyOn(mockBridge, 'resolvePendingNotificationEvent').mockResolvedValue({
+      status: 'RESOLVED',
+      transactionId: 'tx-batch-1',
+      event: { ...readyEv, status: 'RESOLVED' },
+    });
+
+    const fixture = TestBed.createComponent(PendingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const comp = fixture.componentInstance;
+    expect(comp.readyDraftEvents().map((e) => e.id)).toEqual(['ev-ready-1']);
+
+    await comp.approveReadyDrafts();
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'ev-ready-1' }));
+
+    comp.openCompleteModal(transferEv);
+    await comp.confirmAsSelfTransfer();
+    expect(resolveSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'ev-transfer-1', type: 'TRANSFER', direction: 'CREDIT' }),
+    );
+  });
 });
