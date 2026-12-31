@@ -119,4 +119,59 @@ describe('AccountsPage', () => {
     expect(component.accounts()[0].type).toBe('CASH');
     expect(component.accounts()[0].currentBalanceMinor).toBe(25_000_000);
   });
+
+  it('persists credit card billing cycle days, computes statement cycle balance, and records payment as TRANSFER', async () => {
+    const savings = await webBridge.createAccount({
+      bankCode: 'NU',
+      name: 'Cuenta Nu',
+      type: 'SAVINGS',
+      initialBalanceMinor: 100_000_000,
+      cutoffDate: 0,
+    });
+
+    const fixture = TestBed.createComponent(AccountsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+
+    component.openCreate();
+    component.formBank = 'NU';
+    component.formType = 'CREDIT_CARD';
+    component.formName = 'Tarjeta Nu';
+    component.formInitialBalance = '50000';
+    component.formBillingClosingDay = 25;
+    component.formPaymentDueDay = 10;
+    await component.saveAccount();
+
+    const card = component.accounts().find((a) => a.type === 'CREDIT_CARD')!;
+    expect(card.billingClosingDay).toBe(25);
+    expect(card.paymentDueDay).toBe(10);
+
+    await webBridge.createTransaction({
+      accountId: card.id,
+      direction: 'DEBIT',
+      type: 'EXPENSE',
+      amountMinor: 20_000_000,
+      description: 'Compra corte actual',
+      transactionAt: Date.now(),
+    });
+    await component.loadAccounts();
+
+    const updatedCard = component.accounts().find((a) => a.id === card.id)!;
+    expect(updatedCard.statementBalanceMinor).toBe(20_000_000);
+    expect(updatedCard.currentBalanceMinor).toBe(25_000_000);
+
+    component.openCardPayment(updatedCard);
+    expect(component.payFromAccountId).toBe(savings.id);
+    await component.submitCardPayment();
+
+    const cardTxs = (await webBridge.getTransactions({ accountId: card.id })).transactions;
+    const paymentCredit = cardTxs.find((t) => t.type === 'TRANSFER' && t.direction === 'CREDIT');
+    expect(paymentCredit).toBeDefined();
+    expect(paymentCredit?.amountMinor).toBe(20_000_000);
+
+    const savingsTxs = (await webBridge.getTransactions({ accountId: savings.id })).transactions;
+    const paymentDebit = savingsTxs.find((t) => t.type === 'TRANSFER' && t.direction === 'DEBIT');
+    expect(paymentDebit).toBeDefined();
+    expect(paymentDebit?.amountMinor).toBe(20_000_000);
+  });
 });
