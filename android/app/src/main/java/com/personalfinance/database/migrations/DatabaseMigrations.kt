@@ -65,9 +65,18 @@ object DatabaseMigrations {
         }
     }
 
+    /** Adds the optional credit-card billing cycle columns (non destructive, nullable). */
+    val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `accounts` ADD COLUMN `billing_closing_day` INTEGER")
+            db.execSQL("ALTER TABLE `accounts` ADD COLUMN `payment_due_day` INTEGER")
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
         MIGRATION_3_4,
+        MIGRATION_4_5,
     )
 }

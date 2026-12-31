@@ -169,6 +169,31 @@ class DatabaseMigration1To2Test {
         )
     }
 
+    @Test
+    fun `MIGRATION_4_5 adds nullable credit card billing cycle columns non-destructively`() {
+        val executedSql = mutableListOf<String>()
+        val recordingDb = RecordingSupportSQLiteDatabase(executedSql)
+
+        assertEquals(4, DatabaseMigrations.MIGRATION_4_5.startVersion)
+        assertEquals(5, DatabaseMigrations.MIGRATION_4_5.endVersion)
+        assertTrue(DatabaseMigrations.ALL.contains(DatabaseMigrations.MIGRATION_4_5))
+
+        DatabaseMigrations.MIGRATION_4_5.migrate(recordingDb)
+
+        assertTrue(executedSql.none { it.contains("DROP ", ignoreCase = true) })
+        assertTrue(executedSql.none { it.contains("DELETE ", ignoreCase = true) })
+        assertTrue(
+            executedSql.any {
+                it.contains("ALTER TABLE `accounts` ADD COLUMN `billing_closing_day` INTEGER")
+            },
+        )
+        assertTrue(
+            executedSql.any {
+                it.contains("ALTER TABLE `accounts` ADD COLUMN `payment_due_day` INTEGER")
+            },
+        )
+    }
+
     private class RecordingSupportSQLiteDatabase(
         private val statements: MutableList<String>,
     ) : SupportSQLiteDatabase {

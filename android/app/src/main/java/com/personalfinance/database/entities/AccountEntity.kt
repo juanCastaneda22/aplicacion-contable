@@ -40,4 +40,10 @@ data class AccountEntity(
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")
     val updatedAt: Long,
+    /** Credit-card statement closing day of month (1..31), null when not configured. */
+    @ColumnInfo(name = "billing_closing_day")
+    val billingClosingDay: Int? = null,
+    /** Credit-card payment due day of month (1..31), null when not configured. */
+    @ColumnInfo(name = "payment_due_day")
+    val paymentDueDay: Int? = null,
 )

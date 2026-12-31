@@ -20,6 +20,11 @@ data class AccountRecord(
     val currentBalanceMinor: Long,
     val currency: String = "COP",
     val archived: Boolean = false,
+    val billingClosingDay: Int? = null,
+    val paymentDueDay: Int? = null,
+    val statementBalanceMinor: Long? = null,
+    val statementCycleStartUtcMillis: Long? = null,
+    val statementCycleEndUtcMillis: Long? = null,
 )
 
 data class CreateAccountInput(
@@ -29,6 +34,8 @@ data class CreateAccountInput(
     val initialBalanceMinor: Long,
     val cutoffDate: Long,
     val currency: String = "COP",
+    val billingClosingDay: Int? = null,
+    val paymentDueDay: Int? = null,
 )
 
 data class UpdateAccountInput(
@@ -39,6 +46,8 @@ data class UpdateAccountInput(
     val initialBalanceMinor: Long? = null,
     val cutoffDate: Long? = null,
     val archived: Boolean? = null,
+    val billingClosingDay: Int? = null,
+    val paymentDueDay: Int? = null,
 )
 
 data class CategoryRecord(
@@ -236,6 +245,12 @@ object FinanceValidators {
         require(input.currency.trim().equals("COP", ignoreCase = true)) {
             "Only COP currency is supported in v1.0.0"
         }
+        input.billingClosingDay?.let {
+            require(it in 1..31) { "El día de corte debe estar entre 1 y 31." }
+        }
+        input.paymentDueDay?.let {
+            require(it in 1..31) { "El día límite de pago debe estar entre 1 y 31." }
+        }
     }
 
     fun validateCreateCategory(input: CreateCategoryInput) {
@@ -269,11 +284,24 @@ class InMemoryFinanceRepository(
 
     override fun getAccounts(includeArchived: Boolean): List<AccountRecord> {
         val allTxs = transactions.values.toList()
+        val now = clockUtcMillis()
         return accounts.values
             .filter { includeArchived || !it.archived }
             .sortedBy { it.name }
             .map { acc ->
-                acc.copy(currentBalanceMinor = FinancialCalculator.computeAccountBalanceMinor(acc, allTxs))
+                val balance = FinancialCalculator.computeAccountBalanceMinor(acc, allTxs)
+                if (acc.type == AccountType.CREDIT_CARD && acc.billingClosingDay != null) {
+                    val (cycleStart, cycleEnd, cycleAmount) =
+                        FinancialCalculator.computeCreditCardStatementCycle(acc, allTxs, now)
+                    acc.copy(
+                        currentBalanceMinor = balance,
+                        statementBalanceMinor = cycleAmount,
+                        statementCycleStartUtcMillis = cycleStart,
+                        statementCycleEndUtcMillis = cycleEnd,
+                    )
+                } else {
+                    acc.copy(currentBalanceMinor = balance)
+                }
             }
     }
 
@@ -289,6 +317,8 @@ class InMemoryFinanceRepository(
             currentBalanceMinor = input.initialBalanceMinor,
             currency = "COP",
             archived = false,
+            billingClosingDay = if (input.type == AccountType.CREDIT_CARD) input.billingClosingDay else null,
+            paymentDueDay = if (input.type == AccountType.CREDIT_CARD) input.paymentDueDay else null,
         )
         accounts[record.id] = record
         return record
@@ -297,14 +327,31 @@ class InMemoryFinanceRepository(
     override fun updateAccount(input: UpdateAccountInput): AccountRecord {
         val existing = accounts[input.id]
             ?: throw NoSuchElementException("Account not found: ${input.id}")
+        input.billingClosingDay?.let {
+            require(it in 1..31) { "El día de corte debe estar entre 1 y 31." }
+        }
+        input.paymentDueDay?.let {
+            require(it in 1..31) { "El día límite de pago debe estar entre 1 y 31." }
+        }
+        val nextType = input.type ?: existing.type
         val updated = existing.copy(
             bankCode = input.bankCode?.trim()?.uppercase() ?: existing.bankCode,
             name = input.name?.trim()?.also { require(it.isNotEmpty()) { "Account name must not be blank" } }
                 ?: existing.name,
-            type = input.type ?: existing.type,
+            type = nextType,
             initialBalanceMinor = input.initialBalanceMinor ?: existing.initialBalanceMinor,
             cutoffDate = input.cutoffDate ?: existing.cutoffDate,
             archived = input.archived ?: existing.archived,
+            billingClosingDay = if (nextType == AccountType.CREDIT_CARD) {
+                input.billingClosingDay ?: existing.billingClosingDay
+            } else {
+                null
+            },
+            paymentDueDay = if (nextType == AccountType.CREDIT_CARD) {
+                input.paymentDueDay ?: existing.paymentDueDay
+            } else {
+                null
+            },
         )
         accounts[updated.id] = updated
         return updated.copy(

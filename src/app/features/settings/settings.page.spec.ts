@@ -93,4 +93,34 @@ describe('SettingsPage', () => {
       expect(component.rules().some((r) => r.id === terpelRule.id)).toBe(false);
     });
   });
+
+  it('toggles biometric UI lock with grace period and displays passive backup reminder banner', async () => {
+    vi.spyOn(webBridge, 'getAppSecuritySettings').mockResolvedValueOnce({
+      appLockEnabled: false,
+      graceSeconds: 60,
+      biometricAvailable: true,
+      lastBackupAtUtcMillis: Date.now() - 40 * 86_400_000,
+      lastBackupSchemaVersion: 4,
+      currentSchemaVersion: 5,
+      daysSinceBackup: 40,
+      schemaUpgradedSinceBackup: true,
+      backupReminderDue: true,
+    });
+    const setLockSpy = vi.spyOn(webBridge, 'setAppLockSettings');
+
+    const fixture = TestBed.createComponent(SettingsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+    fixture.detectChanges();
+
+    const banner = fixture.nativeElement.querySelector('[data-testid="backup-reminder-banner"]') as HTMLElement;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain('actualizó (v5)');
+
+    await component.onToggleAppLock(true);
+    expect(setLockSpy).toHaveBeenCalledWith({ enabled: true, graceSeconds: 60 });
+
+    await component.onGraceSecondsChange(300);
+    expect(setLockSpy).toHaveBeenCalledWith({ enabled: true, graceSeconds: 300 });
+  });
 });

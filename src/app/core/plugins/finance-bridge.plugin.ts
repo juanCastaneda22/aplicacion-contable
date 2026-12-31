@@ -2,6 +2,7 @@ import { PluginListenerHandle, WebPlugin, registerPlugin } from '@capacitor/core
 import {
   Account,
   AnnualIncomeTaxSummary,
+  AppSecuritySettings,
   BankAnnualIncomeBreakdown,
   BankCode,
   CajaSocialSmsConfig,
@@ -23,6 +24,7 @@ import {
   IntegrationStatus,
   MonthlyComparisonPoint,
   NotificationAccessStatus,
+  ObfuscatedNotificationSample,
   PendingNotificationEvent,
   ReconciliationPreview,
   ReconciliationRecord,
@@ -51,6 +53,22 @@ export interface FinanceBridgePlugin {
   getSampleCaptureStatus(): Promise<SampleCaptureStatus>;
   setSampleCaptureEnabled(options: { enabled: boolean }): Promise<SampleCaptureStatus>;
   clearSampleCapture(): Promise<{ ok: boolean }>;
+  recordPendingCalibrationSample(input: {
+    packageName: string;
+    bankHint?: string | null;
+    redactedSummary: string;
+    classifiedAs: 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'REFUND' | 'REJECTED';
+    postedAtUtcMillis?: number;
+  }): Promise<{ ok: boolean; count: number }>;
+  getAppSecuritySettings(): Promise<AppSecuritySettings>;
+  setAppLockSettings(input: { enabled: boolean; graceSeconds: number }): Promise<AppSecuritySettings>;
+  recordCreditCardPayment(input: {
+    fromAccountId: string;
+    toCardAccountId: string;
+    amountMinor: number;
+    transactionAt?: number;
+    description?: string;
+  }): Promise<{ ok: boolean; debitTransactionId: string; creditTransactionId: string }>;
   exportEncryptedBackup(options: { passphrase: string }): Promise<ExportBackupResult>;
   importEncryptedBackup(options: { passphrase: string }): Promise<ImportBackupResult>;
   getIntegrationStatus(): Promise<IntegrationStatus>;
@@ -188,6 +206,11 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
   };
 
   private sampleCaptureEnabled = false;
+  private calibrationSamples: ObfuscatedNotificationSample[] = [];
+  private appLockEnabled = false;
+  private appLockGraceSeconds = 60;
+  private lastBackupAtUtcMillis: number | null = null;
+  private lastBackupSchemaVersion: number | null = null;
 
   async getNotificationAccessStatus(): Promise<NotificationAccessStatus> {
     return { granted: false, connected: false, postNotificationsGranted: false, isSimulated: true };
@@ -219,16 +242,120 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
   async openBatteryOptimizationSettings(): Promise<void> {}
 
   async getSampleCaptureStatus(): Promise<SampleCaptureStatus> {
-    return { enabled: this.sampleCaptureEnabled, samples: [] };
+    return { enabled: this.sampleCaptureEnabled, samples: [...this.calibrationSamples] };
   }
 
   async setSampleCaptureEnabled(options: { enabled: boolean }): Promise<SampleCaptureStatus> {
     this.sampleCaptureEnabled = options.enabled;
-    return { enabled: this.sampleCaptureEnabled, samples: [] };
+    if (!options.enabled) {
+      this.calibrationSamples = [];
+    }
+    return { enabled: this.sampleCaptureEnabled, samples: [...this.calibrationSamples] };
   }
 
   async clearSampleCapture(): Promise<{ ok: boolean }> {
+    this.calibrationSamples = [];
     return { ok: true };
+  }
+
+  async recordPendingCalibrationSample(input: {
+    packageName: string;
+    bankHint?: string | null;
+    redactedSummary: string;
+    classifiedAs: 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'REFUND' | 'REJECTED';
+    postedAtUtcMillis?: number;
+  }): Promise<{ ok: boolean; count: number }> {
+    const clean = input.redactedSummary
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<EMAIL>')
+      .replace(/(?:\$|COP\s*)\s*\d[\d.,]*/gi, '$<MONTO>')
+      .replace(/\b\d{4,}\b/g, '<NUM>')
+      .trim();
+    if (!clean) return { ok: false, count: this.calibrationSamples.length };
+    this.calibrationSamples.unshift({
+      id: makeId(),
+      packageName: input.packageName,
+      sourceType: 'PENDING_REVIEW',
+      bankHint: input.bankHint ?? null,
+      titleTemplate: '',
+      textTemplate: clean,
+      subTextTemplate: '',
+      textLinesTemplates: [],
+      isGroupSummary: false,
+      capturedAtUtcMillis: input.postedAtUtcMillis ?? Date.now(),
+      classifiedAs: input.classifiedAs,
+    });
+    if (this.calibrationSamples.length > 20) {
+      this.calibrationSamples = this.calibrationSamples.slice(0, 20);
+    }
+    return { ok: true, count: this.calibrationSamples.length };
+  }
+
+  async getAppSecuritySettings(): Promise<AppSecuritySettings> {
+    const currentSchemaVersion = 5;
+    const daysSinceBackup =
+      this.lastBackupAtUtcMillis !== null
+        ? Math.floor(Math.max(0, Date.now() - this.lastBackupAtUtcMillis) / 86_400_000)
+        : null;
+    const schemaUpgradedSinceBackup =
+      this.lastBackupSchemaVersion !== null && this.lastBackupSchemaVersion < currentSchemaVersion;
+    return {
+      appLockEnabled: this.appLockEnabled,
+      graceSeconds: this.appLockGraceSeconds,
+      biometricAvailable: false,
+      lastBackupAtUtcMillis: this.lastBackupAtUtcMillis,
+      lastBackupSchemaVersion: this.lastBackupSchemaVersion,
+      currentSchemaVersion,
+      daysSinceBackup,
+      schemaUpgradedSinceBackup,
+      backupReminderDue:
+        this.lastBackupAtUtcMillis === null ||
+        (daysSinceBackup !== null && daysSinceBackup >= 30) ||
+        schemaUpgradedSinceBackup,
+    };
+  }
+
+  async setAppLockSettings(input: { enabled: boolean; graceSeconds: number }): Promise<AppSecuritySettings> {
+    this.appLockEnabled = Boolean(input.enabled);
+    this.appLockGraceSeconds = Math.max(0, Math.min(600, Math.trunc(input.graceSeconds)));
+    return this.getAppSecuritySettings();
+  }
+
+  async recordCreditCardPayment(input: {
+    fromAccountId: string;
+    toCardAccountId: string;
+    amountMinor: number;
+    transactionAt?: number;
+    description?: string;
+  }): Promise<{ ok: boolean; debitTransactionId: string; creditTransactionId: string }> {
+    if (input.fromAccountId === input.toCardAccountId) {
+      throw new Error('La cuenta origen y la tarjeta deben ser distintas.');
+    }
+    if (input.amountMinor <= 0) {
+      throw new Error('El monto debe ser mayor a cero.');
+    }
+    const at = input.transactionAt ?? Date.now();
+    const desc = input.description?.trim() || 'Pago de tarjeta de crédito';
+    const debit = await this.createTransaction({
+      accountId: input.fromAccountId,
+      direction: 'DEBIT',
+      type: 'TRANSFER',
+      amountMinor: input.amountMinor,
+      description: desc,
+      transactionAt: at,
+      status: 'CONFIRMED',
+      sourceType: 'MANUAL_TRANSFER',
+    });
+    const credit = await this.createTransaction({
+      accountId: input.toCardAccountId,
+      direction: 'CREDIT',
+      type: 'TRANSFER',
+      amountMinor: input.amountMinor,
+      description: desc,
+      transactionAt: at,
+      status: 'CONFIRMED',
+      sourceType: 'MANUAL_TRANSFER',
+    });
+    return { ok: true, debitTransactionId: debit.id, creditTransactionId: credit.id };
   }
 
   async exportEncryptedBackup(): Promise<ExportBackupResult> {
@@ -422,14 +549,16 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
 
   async getAccounts(options?: { includeArchived?: boolean }): Promise<{ accounts: Account[] }> {
     const includeArchived = options?.includeArchived ?? false;
+    const now = Date.now();
     const list = this.accounts
       .filter((a) => includeArchived || !a.archived)
-      .map((a) => ({ ...a, currentBalanceMinor: this.computeBalance(a) }))
+      .map((a) => this.enrichAccountWithBalanceAndCycle(a, now))
       .sort((a, b) => a.name.localeCompare(b.name));
     return { accounts: list };
   }
 
   async createAccount(input: CreateAccount): Promise<Account> {
+    const isCc = input.type === 'CREDIT_CARD';
     const acc: Account = {
       id: makeId(),
       bankCode: input.bankCode,
@@ -440,29 +569,42 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
       currentBalanceMinor: Math.trunc(input.initialBalanceMinor),
       currency: 'COP',
       archived: false,
+      billingClosingDay: isCc ? (input.billingClosingDay ?? null) : null,
+      paymentDueDay: isCc ? (input.paymentDueDay ?? null) : null,
+      statementBalanceMinor: null,
+      statementCycleStartUtcMillis: null,
+      statementCycleEndUtcMillis: null,
     };
     this.accounts.push(acc);
     this.notifyListeners('transactionsChanged', {});
-    return { ...acc };
+    return this.enrichAccountWithBalanceAndCycle(acc, Date.now());
   }
 
   async updateAccount(input: UpdateAccount): Promise<Account> {
     const idx = this.accounts.findIndex((a) => a.id === input.id);
     if (idx === -1) throw new Error('Account not found');
     const current = this.accounts[idx];
+    const nextType = input.type ?? current.type;
+    const isCc = nextType === 'CREDIT_CARD';
     const updated: Account = {
       ...current,
       bankCode: input.bankCode ?? current.bankCode,
       name: input.name?.trim() ?? current.name,
-      type: input.type ?? current.type,
+      type: nextType,
       initialBalanceMinor:
         input.initialBalanceMinor !== undefined ? Math.trunc(input.initialBalanceMinor) : current.initialBalanceMinor,
       cutoffDate: input.cutoffDate ?? current.cutoffDate,
       archived: input.archived ?? current.archived,
+      billingClosingDay: isCc
+        ? (input.billingClosingDay !== undefined ? input.billingClosingDay : (current.billingClosingDay ?? null))
+        : null,
+      paymentDueDay: isCc
+        ? (input.paymentDueDay !== undefined ? input.paymentDueDay : (current.paymentDueDay ?? null))
+        : null,
     };
     this.accounts[idx] = updated;
     this.notifyListeners('transactionsChanged', {});
-    return { ...updated, currentBalanceMinor: this.computeBalance(updated) };
+    return this.enrichAccountWithBalanceAndCycle(updated, Date.now());
   }
 
   async archiveAccount(options: { id: string; archived: boolean }): Promise<Account> {
@@ -1199,6 +1341,65 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
     return account.type === 'CREDIT_CARD'
       ? account.initialBalanceMinor + debits - credits
       : account.initialBalanceMinor + credits - debits;
+  }
+
+  private enrichAccountWithBalanceAndCycle(account: Account, nowUtcMillis: number): Account {
+    const balance = this.computeBalance(account);
+    if (account.type !== 'CREDIT_CARD' || !account.billingClosingDay) {
+      return {
+        ...account,
+        currentBalanceMinor: balance,
+        statementBalanceMinor: null,
+        statementCycleStartUtcMillis: null,
+        statementCycleEndUtcMillis: null,
+      };
+    }
+    const clampedDay = Math.max(1, Math.min(31, Math.trunc(account.billingClosingDay)));
+    const p = bogotaDateParts(nowUtcMillis);
+    const daysInMonth = (y: number, m: number) => new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const thisClosingDay = Math.min(clampedDay, daysInMonth(p.year, p.month));
+    let prevClosingYear = p.year;
+    let prevClosingMonth = p.month;
+    let prevClosingDay = thisClosingDay;
+    let cycleEndYear = p.year;
+    let cycleEndMonth = p.month;
+    let cycleEndDay = thisClosingDay;
+
+    if (p.day > thisClosingDay) {
+      const next = new Date(Date.UTC(p.year, p.month + 1, 1));
+      cycleEndYear = next.getUTCFullYear();
+      cycleEndMonth = next.getUTCMonth();
+      cycleEndDay = Math.min(clampedDay, daysInMonth(cycleEndYear, cycleEndMonth));
+    } else {
+      const prev = new Date(Date.UTC(p.year, p.month - 1, 1));
+      prevClosingYear = prev.getUTCFullYear();
+      prevClosingMonth = prev.getUTCMonth();
+      prevClosingDay = Math.min(clampedDay, daysInMonth(prevClosingYear, prevClosingMonth));
+    }
+
+    const cycleStartUtcMillis = Date.UTC(prevClosingYear, prevClosingMonth, prevClosingDay + 1, 5, 0, 0, 0);
+    const cycleEndUtcMillis = Date.UTC(cycleEndYear, cycleEndMonth, cycleEndDay + 1, 5, 0, 0, 0) - 1;
+    const inCycle = this.transactions.filter(
+      (t) =>
+        t.accountId === account.id &&
+        t.status === 'CONFIRMED' &&
+        t.transactionAt >= cycleStartUtcMillis &&
+        t.transactionAt <= cycleEndUtcMillis,
+    );
+    const charges = inCycle
+      .filter((t) => t.direction === 'DEBIT' && t.type !== 'TRANSFER')
+      .reduce((s, t) => s + t.amountMinor, 0);
+    const refunds = inCycle
+      .filter((t) => t.direction === 'CREDIT' && t.type === 'REFUND')
+      .reduce((s, t) => s + t.amountMinor, 0);
+
+    return {
+      ...account,
+      currentBalanceMinor: balance,
+      statementBalanceMinor: Math.max(0, charges - refunds),
+      statementCycleStartUtcMillis: cycleStartUtcMillis,
+      statementCycleEndUtcMillis: cycleEndUtcMillis,
+    };
   }
 }
 

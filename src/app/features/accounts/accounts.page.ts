@@ -19,6 +19,8 @@ import {
   IonList,
   IonModal,
   IonNote,
+  IonSelect,
+  IonSelectOption,
   IonTitle,
   IonToggle,
   IonToolbar,
@@ -30,6 +32,7 @@ import {
   archiveOutline,
   checkmarkDoneOutline,
   closeOutline,
+  cardOutline,
   createOutline,
   ellipsisVerticalOutline,
   listOutline,
@@ -82,6 +85,8 @@ import {
     IonNote,
     IonModal,
     IonInput,
+    IonSelect,
+    IonSelectOption,
   ],
   template: `
     <ion-header>
@@ -150,13 +155,41 @@ import {
                       {{ formatAccountLabel(acc.name, acc.bankCode) === acc.name ? accountTypeLabel(acc.type) : bankLabel(acc.bankCode) + ' · ' + accountTypeLabel(acc.type) }}
                     </p>
                     <ion-note>Corte: {{ formatBogotaDate(acc.cutoffDate) }}</ion-note>
+                    @if (acc.type === 'CREDIT_CARD' && (acc.billingClosingDay || acc.paymentDueDay)) {
+                      <div class="cc-cycle-meta">
+                        @if (acc.billingClosingDay) {
+                          <span>Cierre día {{ acc.billingClosingDay }}</span>
+                        }
+                        @if (acc.paymentDueDay) {
+                          <span> · Pago día {{ acc.paymentDueDay }}</span>
+                        }
+                      </div>
+                    }
+                    @if (acc.type === 'CREDIT_CARD' && acc.statementBalanceMinor !== null && acc.statementBalanceMinor !== undefined) {
+                      <div class="cc-statement-row">
+                        <span class="tabular-nums">Corte actual: <strong>{{ formatCopMinor(acc.statementBalanceMinor) }}</strong></span>
+                      </div>
+                    }
+                    @if (acc.type === 'CREDIT_CARD' && !acc.archived && nonCardAccounts().length > 0) {
+                      <ion-button
+                        size="small"
+                        fill="outline"
+                        color="primary"
+                        class="pay-card-btn"
+                        (click)="$event.stopPropagation(); openCardPayment(acc)"
+                        [attr.data-testid]="'pay-card-' + acc.id"
+                      >
+                        <ion-icon slot="start" name="card-outline"></ion-icon>
+                        Registrar pago de tarjeta
+                      </ion-button>
+                    }
                   </ion-label>
                   <div slot="end" class="balance-col">
                     <strong class="tabular-nums" [class.debt]="acc.type === 'CREDIT_CARD'">
                       {{ formatCopMinor(acc.currentBalanceMinor) }}
                     </strong>
                     @if (acc.type === 'CREDIT_CARD') {
-                      <small class="debt">Deuda</small>
+                      <small class="debt">Deuda total</small>
                     }
                   </div>
                   <ion-button
@@ -237,6 +270,30 @@ import {
                     [(ngModel)]="formCutoffDate"
                   ></ion-input>
                 </ion-item>
+                @if (formType === 'CREDIT_CARD') {
+                  <ion-item>
+                    <ion-input
+                      label="Día de corte (1–31, opcional)"
+                      labelPlacement="stacked"
+                      type="number"
+                      min="1"
+                      max="31"
+                      placeholder="Ej. 15"
+                      [(ngModel)]="formBillingClosingDay"
+                    ></ion-input>
+                  </ion-item>
+                  <ion-item>
+                    <ion-input
+                      label="Día límite de pago (1–31, opcional)"
+                      labelPlacement="stacked"
+                      type="number"
+                      min="1"
+                      max="31"
+                      placeholder="Ej. 5"
+                      [(ngModel)]="formPaymentDueDay"
+                    ></ion-input>
+                  </ion-item>
+                }
               </ion-list>
             </div>
             <p class="field-hint">
@@ -269,6 +326,86 @@ import {
         (selected)="onTypePicked($event)"
         (dismissed)="typePickerOpen.set(false)"
       ></app-sheet-picker-modal>
+
+      <ion-modal [isOpen]="payModalOpen()" (didDismiss)="payModalOpen.set(false)">
+        <ng-template>
+          <ion-header>
+            <ion-toolbar>
+              <ion-title>Pago de tarjeta</ion-title>
+              <ion-buttons slot="end">
+                <ion-button fill="clear" (click)="payModalOpen.set(false)" aria-label="Cerrar">
+                  <ion-icon slot="icon-only" name="close-outline"></ion-icon>
+                </ion-button>
+              </ion-buttons>
+            </ion-toolbar>
+          </ion-header>
+          <ion-content class="ion-padding">
+            <p class="field-hint" style="margin-bottom: 12px;">
+              Se registrará como <strong>transferencia propia</strong> ({{ payTargetCard()?.name }}),
+              sin afectar tus gastos ni inflar tu tope DIAN.
+            </p>
+            <div class="grouped-card">
+              <ion-list lines="full">
+                <ion-item>
+                  <ion-select
+                    label="Cuenta origen"
+                    labelPlacement="stacked"
+                    okText="Aceptar"
+                    cancelText="Cancelar"
+                    [(ngModel)]="payFromAccountId"
+                  >
+                    @for (src of nonCardAccounts(); track src.id) {
+                      <ion-select-option [value]="src.id">
+                        {{ src.name }} ({{ formatCopMinor(src.currentBalanceMinor) }})
+                      </ion-select-option>
+                    }
+                  </ion-select>
+                </ion-item>
+                <ion-item>
+                  <span slot="start" class="currency-prefix">$</span>
+                  <ion-input
+                    label="Monto del pago (COP)"
+                    labelPlacement="stacked"
+                    type="text"
+                    inputmode="numeric"
+                    class="tabular-nums"
+                    [ngModel]="payAmountInput"
+                    (ngModelChange)="payAmountInput = formatCopInputMask($event ?? '')"
+                  ></ion-input>
+                </ion-item>
+                <ion-item>
+                  <ion-input
+                    label="Fecha del pago"
+                    labelPlacement="stacked"
+                    type="date"
+                    [(ngModel)]="payDate"
+                  ></ion-input>
+                </ion-item>
+              </ion-list>
+            </div>
+            @if (payTargetCard(); as card) {
+              <div class="pay-quick-chips">
+                @if (card.statementBalanceMinor && card.statementBalanceMinor > 0) {
+                  <ion-button size="small" fill="outline" (click)="setPayAmount(card.statementBalanceMinor)">
+                    Corte actual ({{ formatCopMinor(card.statementBalanceMinor) }})
+                  </ion-button>
+                }
+                @if (card.currentBalanceMinor > 0) {
+                  <ion-button size="small" fill="outline" (click)="setPayAmount(card.currentBalanceMinor)">
+                    Deuda total ({{ formatCopMinor(card.currentBalanceMinor) }})
+                  </ion-button>
+                }
+              </div>
+            }
+            @if (payError()) {
+              <p class="error-text">{{ payError() }}</p>
+            }
+            <ion-button expand="block" class="ion-margin-top" [disabled]="paySaving()" (click)="submitCardPayment()">
+              {{ paySaving() ? 'Registrando...' : 'Confirmar pago como transferencia' }}
+            </ion-button>
+          </ion-content>
+        </ng-template>
+      </ion-modal>
     </ion-content>
   `,
   styles: [
@@ -336,6 +473,29 @@ import {
         margin: 12px 4px 0;
         font-size: 13px;
       }
+      .cc-cycle-meta {
+        font-size: 11px;
+        color: var(--app-text-secondary);
+        margin-top: 2px;
+      }
+      .cc-statement-row {
+        font-size: 12px;
+        color: var(--ion-text-color);
+        margin-top: 2px;
+      }
+      .pay-card-btn {
+        margin: 6px 0 2px;
+        --padding-start: 8px;
+        --padding-end: 10px;
+        height: 28px;
+        font-size: 11px;
+      }
+      .pay-quick-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
     `,
   ],
 })
@@ -357,12 +517,22 @@ export class AccountsPage implements OnInit, OnDestroy {
   readonly formError = signal<string | null>(null);
   readonly bankPickerOpen = signal(false);
   readonly typePickerOpen = signal(false);
+  readonly payModalOpen = signal(false);
+  readonly paySaving = signal(false);
+  readonly payError = signal<string | null>(null);
+  readonly payTargetCard = signal<Account | null>(null);
 
   formBank: BankCode = 'NEQUI';
   formType: AccountType = 'DEPOSIT';
   formName = '';
   formInitialBalance = '0';
   formCutoffDate = toDateInputValue(Date.now());
+  formBillingClosingDay: string | number = '';
+  formPaymentDueDay: string | number = '';
+
+  payFromAccountId = '';
+  payAmountInput = '';
+  payDate = toDateInputValue(Date.now());
 
   readonly bankOptions: SheetPickerOption[] = [
     { value: 'NEQUI', label: 'Nequi', badgeText: 'N', color: '#db2777' },
@@ -378,6 +548,7 @@ export class AccountsPage implements OnInit, OnDestroy {
   ];
 
   readonly formatCopMinor = formatCopMinor;
+  readonly formatCopInputMask = formatCopInputMask;
   readonly formatBogotaDate = formatBogotaDate;
   readonly bankLabel = bankLabel;
   readonly formatAccountLabel = formatAccountLabel;
@@ -395,6 +566,7 @@ export class AccountsPage implements OnInit, OnDestroy {
       walletOutline,
       listOutline,
       checkmarkDoneOutline,
+      cardOutline,
     });
   }
 
@@ -492,6 +664,8 @@ export class AccountsPage implements OnInit, OnDestroy {
     this.formName = '';
     this.formInitialBalance = '';
     this.formCutoffDate = toDateInputValue(Date.now());
+    this.formBillingClosingDay = '';
+    this.formPaymentDueDay = '';
     this.formError.set(null);
     this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
@@ -504,9 +678,60 @@ export class AccountsPage implements OnInit, OnDestroy {
     this.formName = acc.name;
     this.formInitialBalance = formatCopInputMask(String(acc.initialBalanceMinor / 100).replace('.', ','));
     this.formCutoffDate = toDateInputValue(acc.cutoffDate);
+    this.formBillingClosingDay = acc.billingClosingDay ?? '';
+    this.formPaymentDueDay = acc.paymentDueDay ?? '';
     this.formError.set(null);
     this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
+  }
+
+  nonCardAccounts(): Account[] {
+    return this.accounts().filter((a) => !a.archived && a.type !== 'CREDIT_CARD');
+  }
+
+  openCardPayment(card: Account): void {
+    const sources = this.nonCardAccounts();
+    if (sources.length === 0) return;
+    this.payTargetCard.set(card);
+    this.payFromAccountId = sources[0].id;
+    const suggested =
+      card.statementBalanceMinor && card.statementBalanceMinor > 0
+        ? card.statementBalanceMinor
+        : Math.max(0, card.currentBalanceMinor);
+    this.setPayAmount(suggested);
+    this.payDate = toDateInputValue(Date.now());
+    this.payError.set(null);
+    this.payModalOpen.set(true);
+  }
+
+  setPayAmount(minor: number): void {
+    this.payAmountInput = formatCopInputMask(String(Math.max(0, minor) / 100).replace('.', ','));
+  }
+
+  async submitCardPayment(): Promise<void> {
+    const card = this.payTargetCard();
+    if (!card || this.paySaving()) return;
+    try {
+      this.paySaving.set(true);
+      this.payError.set(null);
+      if (!this.payFromAccountId) throw new Error('Selecciona la cuenta origen.');
+      const amountMinor = parseCopToMinor(this.payAmountInput, false);
+      if (amountMinor <= 0) throw new Error('Ingresa un monto válido mayor a cero.');
+      await this.bridge.recordCreditCardPayment({
+        fromAccountId: this.payFromAccountId,
+        toCardAccountId: card.id,
+        amountMinor,
+        transactionAt: bogotaStartOfDayUtc(this.payDate) + 12 * 3600 * 1000,
+        description: `Pago ${card.name}`,
+      });
+      this.payModalOpen.set(false);
+      await this.loadAccounts();
+      await this.showToast('Pago registrado como transferencia propia');
+    } catch (err) {
+      this.payError.set(err instanceof Error ? err.message : 'No se pudo registrar el pago');
+    } finally {
+      this.paySaving.set(false);
+    }
   }
 
   isFormDirty(): boolean {
@@ -549,6 +774,21 @@ export class AccountsPage implements OnInit, OnDestroy {
         throw new Error('Fecha de corte inválida');
       }
 
+      const billingClosingDay =
+        this.formType === 'CREDIT_CARD' && String(this.formBillingClosingDay).trim() !== ''
+          ? Math.trunc(Number(this.formBillingClosingDay))
+          : null;
+      const paymentDueDay =
+        this.formType === 'CREDIT_CARD' && String(this.formPaymentDueDay).trim() !== ''
+          ? Math.trunc(Number(this.formPaymentDueDay))
+          : null;
+      if (billingClosingDay !== null && (billingClosingDay < 1 || billingClosingDay > 31)) {
+        throw new Error('El día de corte debe estar entre 1 y 31.');
+      }
+      if (paymentDueDay !== null && (paymentDueDay < 1 || paymentDueDay > 31)) {
+        throw new Error('El día límite de pago debe estar entre 1 y 31.');
+      }
+
       const id = this.editingId();
       if (id) {
         await this.bridge.updateAccount({
@@ -558,6 +798,8 @@ export class AccountsPage implements OnInit, OnDestroy {
           name: this.formName,
           initialBalanceMinor,
           cutoffDate,
+          billingClosingDay,
+          paymentDueDay,
         });
       } else {
         await this.bridge.createAccount({
@@ -566,6 +808,8 @@ export class AccountsPage implements OnInit, OnDestroy {
           name: this.formName,
           initialBalanceMinor,
           cutoffDate,
+          billingClosingDay,
+          paymentDueDay,
         });
       }
       this.initialFormSnapshot = this.formSnapshot();
@@ -615,6 +859,8 @@ export class AccountsPage implements OnInit, OnDestroy {
       name: this.formName,
       initialBalance: this.formInitialBalance,
       cutoffDate: this.formCutoffDate,
+      billingClosingDay: this.formBillingClosingDay,
+      paymentDueDay: this.formPaymentDueDay,
     });
   }
 

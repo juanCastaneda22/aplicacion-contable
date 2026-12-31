@@ -3,6 +3,7 @@ import { Subject } from 'rxjs';
 import {
   Account,
   AnnualIncomeTaxSummary,
+  AppSecuritySettings,
   BankCode,
   BankIntegrationStatus,
   CajaSocialSmsConfig,
@@ -132,6 +133,38 @@ export class FinanceBridgeService {
 
   async clearSampleCapture(): Promise<void> {
     await this.bridge.clearSampleCapture();
+  }
+
+  async recordPendingCalibrationSample(input: {
+    packageName: string;
+    bankHint?: string | null;
+    redactedSummary: string;
+    classifiedAs: 'INCOME' | 'EXPENSE' | 'TRANSFER' | 'REFUND' | 'REJECTED';
+    postedAtUtcMillis?: number;
+  }): Promise<{ ok: boolean; count: number }> {
+    return this.bridge.recordPendingCalibrationSample(input);
+  }
+
+  async getAppSecuritySettings(): Promise<AppSecuritySettings> {
+    return this.bridge.getAppSecuritySettings();
+  }
+
+  async setAppLockSettings(input: { enabled: boolean; graceSeconds: number }): Promise<AppSecuritySettings> {
+    return this.bridge.setAppLockSettings(input);
+  }
+
+  async recordCreditCardPayment(input: {
+    fromAccountId: string;
+    toCardAccountId: string;
+    amountMinor: number;
+    transactionAt?: number;
+    description?: string;
+  }): Promise<{ ok: boolean; debitTransactionId: string; creditTransactionId: string }> {
+    const res = await this.bridge.recordCreditCardPayment(input);
+    if (res.ok) {
+      this.transactionsChangedSubject.next();
+    }
+    return res;
   }
 
   async exportEncryptedBackup(passphrase: string): Promise<ExportBackupResult> {

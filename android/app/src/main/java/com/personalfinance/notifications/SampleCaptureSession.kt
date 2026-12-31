@@ -6,7 +6,7 @@ import java.util.UUID
 data class ObfuscatedNotificationSample(
     val id: String,
     val packageName: String,
-    val sourceType: String, // BANK_APP | SMS
+    val sourceType: String, // BANK_APP | SMS | WALLET | PENDING_REVIEW
     val bankHint: String?,
     val titleTemplate: String,
     val textTemplate: String,
@@ -14,6 +14,7 @@ data class ObfuscatedNotificationSample(
     val textLinesTemplates: List<String>,
     val isGroupSummary: Boolean,
     val capturedAtUtcMillis: Long,
+    val classifiedAs: String? = null,
 )
 
 /**
@@ -75,6 +76,44 @@ object SampleCaptureSession {
             return null
         }
 
+        if (samples.size >= MAX_SAMPLES) {
+            samples.removeLast()
+        }
+        samples.addFirst(sample)
+        return sample
+    }
+
+    /**
+     * Records an already-redacted summary from /pending after explicit user opt-in,
+     * obfuscating it again and tagging it with the user-confirmed classification.
+     * Never activates VERIFIED status and never persists raw sensitive text.
+     */
+    @Synchronized
+    fun recordPendingCalibration(
+        packageName: String,
+        bankHint: String?,
+        redactedSummary: String,
+        classifiedAs: String,
+        postedAtUtcMillis: Long,
+    ): ObfuscatedNotificationSample? {
+        val cleanTemplate = NotificationSampleObfuscator.obfuscate(redactedSummary)
+        if (cleanTemplate.isEmpty()) return null
+        val allowedClassifications = setOf("INCOME", "EXPENSE", "TRANSFER", "REFUND", "REJECTED")
+        val normalizedClass = classifiedAs.uppercase().takeIf { it in allowedClassifications } ?: return null
+
+        val sample = ObfuscatedNotificationSample(
+            id = UUID.randomUUID().toString(),
+            packageName = packageName.trim(),
+            sourceType = "PENDING_REVIEW",
+            bankHint = bankHint,
+            titleTemplate = "",
+            textTemplate = cleanTemplate,
+            subTextTemplate = "",
+            textLinesTemplates = emptyList(),
+            isGroupSummary = false,
+            capturedAtUtcMillis = postedAtUtcMillis,
+            classifiedAs = normalizedClass,
+        )
         if (samples.size >= MAX_SAMPLES) {
             samples.removeLast()
         }

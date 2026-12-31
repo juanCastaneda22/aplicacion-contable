@@ -56,7 +56,12 @@ import {
   walletOutline,
 } from 'ionicons/icons';
 import { Subscription } from 'rxjs';
-import { Category, ClassificationRule, RuleMatchType } from '../../core/models/finance.models';
+import {
+  AppSecuritySettings,
+  Category,
+  ClassificationRule,
+  RuleMatchType,
+} from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
 import { ThemeService } from '../../core/services/theme.service';
 import { EmptyStateComponent } from '../../shared/components/empty-state.component';
@@ -160,15 +165,69 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
         </div>
 
         <div class="section-label">Seguridad y respaldo</div>
+        @if (securitySettings()?.backupReminderDue) {
+          <div class="backup-reminder-banner" data-testid="backup-reminder-banner">
+            <ion-icon name="shield-checkmark-outline"></ion-icon>
+            <span>
+              @if (!securitySettings()?.lastBackupAtUtcMillis) {
+                Aún no has creado un respaldo cifrado <code>.pfbackup</code>.
+              } @else if (securitySettings()?.schemaUpgradedSinceBackup) {
+                La base de datos se actualizó (v{{ securitySettings()?.currentSchemaVersion }}). Crea un nuevo respaldo.
+              } @else {
+                Han pasado {{ securitySettings()?.daysSinceBackup }} días desde tu último respaldo.
+              }
+            </span>
+          </div>
+        }
         <div class="grouped-card">
-          <ion-list lines="none">
+          <ion-list lines="full">
+            <ion-item>
+              <div class="tool-icon indigo" slot="start">
+                <ion-icon name="shield-checkmark-outline"></ion-icon>
+              </div>
+              <ion-label>
+                <h2>Bloqueo biométrico / PIN</h2>
+                <p>
+                  Protege la interfaz sin pausar la captura en segundo plano
+                </p>
+              </ion-label>
+              <ion-toggle
+                slot="end"
+                [checked]="securitySettings()?.appLockEnabled ?? false"
+                (ionChange)="onToggleAppLock($event.detail.checked)"
+                data-testid="app-lock-toggle"
+              ></ion-toggle>
+            </ion-item>
+            @if (securitySettings()?.appLockEnabled) {
+              <ion-item>
+                <ion-select
+                  label="Tiempo de gracia"
+                  labelPlacement="stacked"
+                  okText="Aceptar"
+                  cancelText="Cancelar"
+                  [value]="securitySettings()?.graceSeconds ?? 60"
+                  (ionChange)="onGraceSecondsChange($event.detail.value)"
+                >
+                  <ion-select-option [value]="0">Inmediato</ion-select-option>
+                  <ion-select-option [value]="30">30 segundos</ion-select-option>
+                  <ion-select-option [value]="60">60 segundos</ion-select-option>
+                  <ion-select-option [value]="300">5 minutos</ion-select-option>
+                </ion-select>
+              </ion-item>
+            }
             <ion-item button [detail]="true" (click)="openBackupModal()" data-testid="open-backup-btn">
               <div class="tool-icon teal" slot="start">
                 <ion-icon name="shield-checkmark-outline"></ion-icon>
               </div>
               <ion-label>
                 <h2>Respaldo cifrado</h2>
-                <p>Exportar o restaurar tus datos con contraseña</p>
+                <p>
+                  @if (securitySettings()?.lastBackupAtUtcMillis; as ts) {
+                    Último respaldo: {{ formatBogotaDateTime(ts) }}
+                  } @else {
+                    Exportar o restaurar tus datos con contraseña
+                  }
+                </p>
               </ion-label>
             </ion-item>
           </ion-list>
@@ -540,6 +599,23 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
         color: var(--app-expense);
         margin: 10px 4px 0;
       }
+      .backup-reminder-banner {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 12px;
+        margin: 0 2px 8px;
+        border-radius: 12px;
+        background: rgba(245, 158, 11, 0.14);
+        color: var(--ion-text-color);
+        font-size: 12px;
+        line-height: 1.35;
+      }
+      .backup-reminder-banner ion-icon {
+        font-size: 18px;
+        color: #d97706;
+        flex-shrink: 0;
+      }
     `,
   ],
 })
@@ -553,6 +629,8 @@ export class SettingsPage implements OnInit, OnDestroy {
   readonly rules = signal<ClassificationRule[]>([]);
   readonly categories = signal<Category[]>([]);
   readonly openPendingCount = signal<number>(0);
+  readonly securitySettings = signal<AppSecuritySettings | null>(null);
+  readonly formatBogotaDateTime = formatBogotaDateTime;
   readonly priorityLabel = priorityLabel;
   readonly backupModalOpen = signal<boolean>(false);
   readonly backupBusy = signal<boolean>(false);
@@ -811,6 +889,7 @@ export class SettingsPage implements OnInit, OnDestroy {
       const res = await this.bridge.exportEncryptedBackup(passphrase);
       if (res.cancelled) return;
       this.closeBackupModal();
+      await this.loadData();
       const toast = await this.toastCtrl.create({
         message: `Respaldo cifrado guardado${res.fileName ? ': ' + res.fileName : ''}`,
         duration: 3000,
@@ -876,14 +955,30 @@ export class SettingsPage implements OnInit, OnDestroy {
     }
   }
 
+  async onToggleAppLock(enabled: boolean): Promise<void> {
+    const grace = this.securitySettings()?.graceSeconds ?? 60;
+    const updated = await this.bridge.setAppLockSettings({ enabled, graceSeconds: grace });
+    this.securitySettings.set(updated);
+  }
+
+  async onGraceSecondsChange(value: number): Promise<void> {
+    const enabled = this.securitySettings()?.appLockEnabled ?? true;
+    const updated = await this.bridge.setAppLockSettings({ enabled, graceSeconds: Number(value) });
+    this.securitySettings.set(updated);
+  }
+
   private async loadData(): Promise<void> {
-    const [rules, categories, pendingCount] = await Promise.all([
+    const [rules, categories, pendingCount, sec] = await Promise.all([
       this.bridge.getClassificationRules(),
       this.bridge.getCategories(),
       this.bridge.getOpenPendingCount(),
+      this.bridge.getAppSecuritySettings().catch(() => null),
     ]);
     this.rules.set(rules);
     this.categories.set(categories);
     this.openPendingCount.set(pendingCount);
+    if (sec) {
+      this.securitySettings.set(sec);
+    }
   }
 }
