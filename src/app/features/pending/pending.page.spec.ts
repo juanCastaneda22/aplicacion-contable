@@ -216,4 +216,51 @@ describe('PendingPage', () => {
     await comp.submitCompleteEvent();
     expect(navBackSpy).toHaveBeenCalledWith('/tabs/settings');
   });
+
+  it('lists all active accounts when completing an external-bank OCR receipt with MISSING_AMOUNT', async () => {
+    await mockBridge.createAccount({
+      bankCode: 'NEQUI',
+      name: 'Nequi Principal',
+      type: 'DEPOSIT',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    await mockBridge.createAccount({
+      bankCode: 'NU',
+      name: 'Cuenta Nu',
+      type: 'SAVINGS',
+      initialBalanceMinor: 0,
+      cutoffDate: 0,
+    });
+    const ocrMissingAmount = {
+      id: 'ev-ocr-1',
+      bankCode: 'BANCOLOMBIA',
+      bankName: 'Bancolombia',
+      packageName: 'com.personalfinance.receipt',
+      sourceIdentifier: 'receipt:share-image:abcd1234',
+      detectedDirection: 'DEBIT' as const,
+      detectedType: 'EXPENSE' as const,
+      detectedAmountMinor: null,
+      suggestedAccountId: null,
+      suggestedCategoryId: null,
+      productHint: null,
+      redactedSummary: 'Transferencia · Bancolombia (imagen)',
+      reference: 'BC9988',
+      reason: 'MISSING_AMOUNT',
+      status: 'PENDING' as const,
+      resolvedTransactionId: null,
+      notificationId: 20001,
+      postedAtUtcMillis: Date.now(),
+      missingFields: ['AMOUNT', 'ACCOUNT'] as ('AMOUNT' | 'DIRECTION' | 'ACCOUNT')[],
+    };
+    vi.spyOn(mockBridge, 'getPendingNotificationEvents').mockResolvedValue({ events: [ocrMissingAmount] });
+
+    const fixture = TestBed.createComponent(PendingPage);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const comp = fixture.componentInstance;
+    comp.openCompleteModal(ocrMissingAmount);
+    expect(comp.accountsForCompletingBank()).toHaveLength(2);
+  });
 });

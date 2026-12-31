@@ -97,4 +97,55 @@ class FinanceRepositoryTest {
         assertEquals(0L, repo.getDashboard(DashboardQuery()).incomeMinor)
         assertTrue(repo.getTransactions(TransactionQuery(status = TransactionStatus.REVERSED)).isNotEmpty())
     }
+
+    @Test
+    fun `searches by reference, supports pagination, and guards category deletion`() {
+        val repo = InMemoryFinanceRepository(clockUtcMillis = { 1_766_431_800_000L })
+        val acc = repo.createAccount(
+            CreateAccountInput("NU", "Cuenta Nu", AccountType.SAVINGS, 0L, 0L),
+        )
+        val usedCat = repo.createCategory(
+            CreateCategoryInput("Viajes", CategoryType.EXPENSE, "car-outline", "#2563eb"),
+        )
+        val unusedCat = repo.createCategory(
+            CreateCategoryInput("Temporal", CategoryType.EXPENSE, "pricetag-outline", "#64748b"),
+        )
+        repo.createTransaction(
+            CreateTransactionInput(
+                accountId = acc.id,
+                categoryId = usedCat.id,
+                direction = TransactionDirection.DEBIT,
+                type = TransactionType.EXPENSE,
+                amountMinor = 12_000_000L,
+                description = "Tiquete",
+                reference = "REF-NU-9988",
+                transactionAt = 1_000L,
+            ),
+        )
+        repo.createTransaction(
+            CreateTransactionInput(
+                accountId = acc.id,
+                direction = TransactionDirection.DEBIT,
+                type = TransactionType.EXPENSE,
+                amountMinor = 5_000_000L,
+                description = "Taxi",
+                reference = "REF-TX-1122",
+                transactionAt = 2_000L,
+            ),
+        )
+
+        val byRef = repo.getTransactions(TransactionQuery(search = "nu-9988"))
+        assertEquals(1, byRef.size)
+        assertEquals("Tiquete", byRef.first().description)
+
+        val paged = repo.getTransactions(TransactionQuery(limit = 1, offset = 1))
+        assertEquals(1, paged.size)
+        assertEquals("Tiquete", paged.first().description)
+
+        repo.deleteCategory(unusedCat.id)
+        assertEquals(1, repo.getCategories(CategoryType.EXPENSE).size)
+
+        val err = kotlin.runCatching { repo.deleteCategory(usedCat.id) }.exceptionOrNull()
+        assertTrue(err is IllegalArgumentException)
+    }
 }

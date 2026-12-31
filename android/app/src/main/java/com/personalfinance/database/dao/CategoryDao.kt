@@ -26,4 +26,7 @@ interface CategoryDao {
 
     @Update
     fun update(category: CategoryEntity)
+
+    @Query("DELETE FROM categories WHERE id = :id AND is_system = 0")
+    fun deleteCustomById(id: String): Int
 }

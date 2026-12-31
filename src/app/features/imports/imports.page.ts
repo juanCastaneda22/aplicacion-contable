@@ -19,6 +19,7 @@ import {
   IonLabel,
   IonList,
   IonNote,
+  IonSpinner,
   IonTitle,
   IonToolbar,
   NavController,
@@ -76,6 +77,7 @@ import {
     IonButton,
     IonIcon,
     IonNote,
+    IonSpinner,
   ],
   template: `
     <ion-header>
@@ -145,16 +147,24 @@ import {
         }
 
         @if (statusMessage()) {
-          <p class="status-msg">{{ statusMessage() }}</p>
+          <p class="status-msg" [class.error]="isErrorMessage()">{{ statusMessage() }}</p>
         }
 
         <ion-button
           expand="block"
           class="ion-margin-top"
-          [disabled]="saving() || !selectedAccountId || !contentBase64"
+          [disabled]="saving() || readingFile() || !selectedAccountId || !contentBase64"
           (click)="runPreview()"
         >
-          Analizar archivo
+          @if (readingFile()) {
+            <ion-spinner name="crescent" class="btn-spinner"></ion-spinner>
+            Leyendo archivo...
+          } @else if (saving() && !preview()) {
+            <ion-spinner name="crescent" class="btn-spinner"></ion-spinner>
+            Analizando...
+          } @else {
+            Analizar archivo
+          }
         </ion-button>
 
         @if (preview(); as p) {
@@ -181,7 +191,12 @@ import {
                   [disabled]="saving() || !p.supported || p.alreadyImported"
                   (click)="confirmImport()"
                 >
-                  Confirmar importación
+                  @if (saving()) {
+                    <ion-spinner name="crescent" class="btn-spinner"></ion-spinner>
+                    Importando...
+                  } @else {
+                    Confirmar importación
+                  }
                 </ion-button>
               }
             </ion-card-content>
@@ -308,6 +323,14 @@ import {
         font-size: 13px;
         color: var(--ion-color-primary);
       }
+      .status-msg.error {
+        color: var(--app-expense);
+      }
+      .btn-spinner {
+        width: 18px;
+        height: 18px;
+        margin-right: 8px;
+      }
       .section-label {
         font-size: 12px;
         font-weight: 700;
@@ -333,7 +356,10 @@ export class ImportsPage implements OnInit, OnDestroy {
   readonly history = signal<ImportHistoryRecord[]>([]);
   readonly preview = signal<StatementImportPreview | null>(null);
   readonly statusMessage = signal<string | null>(null);
+  readonly isErrorMessage = signal<boolean>(false);
+  readonly readingFile = signal<boolean>(false);
   readonly saving = signal(false);
+  private static readonly MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB safety limit
   readonly accountPickerOpen = signal(false);
   readonly formatPickerOpen = signal(false);
 
@@ -356,7 +382,14 @@ export class ImportsPage implements OnInit, OnDestroy {
       value: a.id,
       label: formatAccountLabel(a.name, a.bankCode),
       badgeText: bankShortCode(a.bankCode),
-      color: a.bankCode === 'NEQUI' ? '#db2777' : a.bankCode === 'NU' ? '#7c3aed' : '#1d4ed8',
+      color:
+        a.bankCode === 'NEQUI'
+          ? '#db2777'
+          : a.bankCode === 'NU'
+            ? '#7c3aed'
+            : a.bankCode === 'CASH'
+              ? '#15803d'
+              : '#1d4ed8',
     })),
   );
 
@@ -420,6 +453,7 @@ export class ImportsPage implements OnInit, OnDestroy {
   invalidatePreview(): void {
     this.preview.set(null);
     this.statusMessage.set(null);
+    this.isErrorMessage.set(false);
   }
 
   clearFile(): void {
@@ -434,30 +468,50 @@ export class ImportsPage implements OnInit, OnDestroy {
 
   formatFileSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
-    return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
   async onFileSelected(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
-    this.fileName = file.name;
-    this.fileSizeBytes = file.size;
-    const buffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-      binary += String.fromCharCode(bytes[i]);
+    if (file.size > ImportsPage.MAX_IMPORT_FILE_BYTES) {
+      this.clearFile();
+      this.isErrorMessage.set(true);
+      this.statusMessage.set('El archivo supera el tamaño máximo permitido de 5 MB.');
+      return;
     }
-    this.contentBase64 = btoa(binary);
-    this.preview.set(null);
-    this.statusMessage.set(null);
+    this.readingFile.set(true);
+    try {
+      this.fileName = file.name;
+      this.fileSizeBytes = file.size;
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const chunkSize = 0x8000;
+      const chunks: string[] = [];
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const sub = bytes.subarray(i, i + chunkSize);
+        chunks.push(String.fromCharCode(...sub));
+      }
+      this.contentBase64 = btoa(chunks.join(''));
+      this.preview.set(null);
+      this.isErrorMessage.set(false);
+      this.statusMessage.set(null);
+    } catch {
+      this.clearFile();
+      this.isErrorMessage.set(true);
+      this.statusMessage.set('No se pudo leer el archivo seleccionado.');
+    } finally {
+      this.readingFile.set(false);
+    }
   }
 
   async runPreview(): Promise<void> {
-    if (this.saving()) return;
+    if (this.saving() || this.readingFile()) return;
     try {
       this.saving.set(true);
+      this.isErrorMessage.set(false);
       this.statusMessage.set(null);
       const result = await this.bridge.previewStatementImport({
         accountId: this.selectedAccountId,
@@ -468,6 +522,7 @@ export class ImportsPage implements OnInit, OnDestroy {
       this.preview.set(result);
     } catch (err) {
       this.preview.set(null);
+      this.isErrorMessage.set(true);
       this.statusMessage.set(err instanceof Error ? err.message : 'Error analizando el archivo');
     } finally {
       this.saving.set(false);
@@ -485,6 +540,7 @@ export class ImportsPage implements OnInit, OnDestroy {
         contentBase64: this.contentBase64,
       });
       this.clearFile();
+      this.isErrorMessage.set(false);
       this.statusMessage.set(`Importación completada: ${record.importedCount} movimientos.`);
       this.history.set(await this.bridge.getImportHistory());
       const toast = await this.toastCtrl.create({
@@ -503,6 +559,7 @@ export class ImportsPage implements OnInit, OnDestroy {
       await toast.present();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error confirmando la importación';
+      this.isErrorMessage.set(true);
       this.statusMessage.set(msg);
       const toast = await this.toastCtrl.create({ message: msg, duration: 3000, color: 'danger' });
       await toast.present();

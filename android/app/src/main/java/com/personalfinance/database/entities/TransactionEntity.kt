@@ -26,6 +26,7 @@ import androidx.room.PrimaryKey
         Index(value = ["account_id", "transaction_at"], name = "idx_transactions_account_date"),
         Index(value = ["type"], name = "idx_transactions_type"),
         Index(value = ["category_id"], name = "idx_transactions_category"),
+        Index(value = ["status", "transaction_at"], name = "idx_transactions_status_date"),
     ],
 )
 data class TransactionEntity(

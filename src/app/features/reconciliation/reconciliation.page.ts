@@ -18,6 +18,7 @@ import {
   IonLabel,
   IonList,
   IonNote,
+  IonSpinner,
   IonTitle,
   IonToolbar,
   ToastController,
@@ -71,6 +72,7 @@ import {
     IonCheckbox,
     IonButton,
     IonNote,
+    IonSpinner,
   ],
   template: `
     <ion-header>
@@ -114,7 +116,12 @@ import {
         </div>
 
         <ion-button expand="block" [disabled]="saving()" (click)="calculatePreview()">
-          Calcular diferencia
+          @if (saving() && !preview()) {
+            <ion-spinner name="crescent" class="btn-spinner"></ion-spinner>
+            Calculando...
+          } @else {
+            Calcular diferencia
+          }
         </ion-button>
         @if (formError()) {
           <p class="error-text">{{ formError() }}</p>
@@ -129,22 +136,67 @@ import {
               <p class="tabular-nums">Saldo calculado: <strong>{{ formatCopMinor(p.calculatedBalanceMinor) }}</strong></p>
               <p class="tabular-nums">Saldo real: <strong>{{ formatCopMinor(p.realBalanceMinor) }}</strong></p>
               <p class="tabular-nums">Diferencia: <strong>{{ formatCopMinor(p.differenceMinor) }}</strong></p>
+
+              @if (p.explanation) {
+                <div class="explanation-box" data-testid="reconciliation-explanation">
+                  {{ p.explanation }}
+                </div>
+              }
+
               @if (p.pendingTransactionsCount > 0) {
                 <div class="pending-link-wrap">
-                  <ion-note color="warning">
-                    Existen {{ p.pendingTransactionsCount }} movimiento(s) pendiente(s) de revisión.
+                  <ion-note color="warning" class="tabular-nums">
+                    {{ p.pendingTransactionsCount }} movimiento(s) pendiente(s) en esta cuenta
+                    @if (p.pendingAmountMinor !== undefined && p.pendingAmountMinor !== 0) {
+                      (impacto neto: {{ formatCopMinor(p.pendingAmountMinor) }})
+                    }
                   </ion-note>
                   <ion-button
                     size="small"
                     fill="clear"
                     color="warning"
                     routerLink="/tabs/transactions"
-                    [queryParams]="{ status: 'PENDING', resetFilters: '1' }"
+                    [queryParams]="{ accountId: p.accountId, status: 'PENDING', resetFilters: '1' }"
                   >
                     Revisar pendientes
                   </ion-button>
                 </div>
               }
+
+              @if ((p.openPendingEventsCount ?? 0) > 0) {
+                <div class="pending-link-wrap">
+                  <ion-note color="warning" class="tabular-nums">
+                    {{ p.openPendingEventsCount }} aviso(s) por completar en la bandeja de Pendientes.
+                  </ion-note>
+                  <ion-button
+                    size="small"
+                    fill="clear"
+                    color="warning"
+                    routerLink="/pending"
+                    [queryParams]="{ returnTo: '/reconciliation' }"
+                  >
+                    Abrir bandeja
+                  </ion-button>
+                </div>
+              }
+
+              @if ((p.possibleDuplicateCount ?? 0) > 0) {
+                <div class="pending-link-wrap" data-testid="reconciliation-duplicates-hint">
+                  <ion-note color="warning" class="tabular-nums">
+                    {{ p.possibleDuplicateCount }} posible(s) duplicado(s) con mismo monto y sentido en 24h.
+                  </ion-note>
+                  <ion-button
+                    size="small"
+                    fill="clear"
+                    color="primary"
+                    routerLink="/tabs/transactions"
+                    [queryParams]="{ accountId: p.accountId, resetFilters: '1' }"
+                  >
+                    Inspeccionar
+                  </ion-button>
+                </div>
+              }
+
               @if (p.differenceMinor !== 0) {
                 <ion-item lines="none">
                   <ion-checkbox [(ngModel)]="applyAdjustment" labelPlacement="end">
@@ -155,7 +207,7 @@ import {
                   <ion-input
                     label="Justificación del ajuste"
                     labelPlacement="stacked"
-                    placeholder="Ej. Comisión no notificada"
+                    placeholder="Ej. Comisión no notificada o 4x1000"
                     [(ngModel)]="notes"
                   ></ion-input>
                 </ion-item>
@@ -166,7 +218,12 @@ import {
                 [disabled]="saving()"
                 (click)="confirmReconciliation()"
               >
-                Confirmar conciliación
+                @if (saving()) {
+                  <ion-spinner name="crescent" class="btn-spinner"></ion-spinner>
+                  Confirmando...
+                } @else {
+                  Confirmar conciliación
+                }
               </ion-button>
             </ion-card-content>
           </ion-card>
@@ -241,6 +298,20 @@ import {
         flex-wrap: wrap;
         margin-top: 6px;
       }
+      .explanation-box {
+        margin: 10px 0 6px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: var(--app-surface-subtle);
+        font-size: 12.5px;
+        line-height: 1.45;
+        color: var(--ion-text-color);
+      }
+      .btn-spinner {
+        width: 18px;
+        height: 18px;
+        margin-right: 8px;
+      }
     `,
   ],
 })
@@ -271,7 +342,14 @@ export class ReconciliationPage implements OnInit, OnDestroy {
       label: formatAccountLabel(a.name, a.bankCode),
       subtitle: formatCopMinor(a.currentBalanceMinor),
       badgeText: bankShortCode(a.bankCode),
-      color: a.bankCode === 'NEQUI' ? '#db2777' : a.bankCode === 'NU' ? '#7c3aed' : '#1d4ed8',
+      color:
+        a.bankCode === 'NEQUI'
+          ? '#db2777'
+          : a.bankCode === 'NU'
+            ? '#7c3aed'
+            : a.bankCode === 'CASH'
+              ? '#15803d'
+              : '#1d4ed8',
     })),
   );
 

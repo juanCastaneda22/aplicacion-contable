@@ -169,4 +169,50 @@ class ReceiptTextParserTest {
         assertEquals(5_500_000L, result.detectedAmountMinor)
         assertEquals("DAV9988", result.reference)
     }
+
+    @Test
+    fun extractsReceiptDateInBogotaTimezoneAndIgnoresGmfLine() {
+        val text = """
+            Banco Caja Social
+            Comprobante de transferencia exitosa
+            Valor
+            $ 95.000
+            Impuesto 4x1000: $ 380
+            Fecha: 15/11/2026 14:30
+            Referencia BCS778899
+        """.trimIndent()
+
+        val result = ReceiptTextParser.parse(text, 1_800_000_000_000L)
+
+        assertEquals(9_500_000L, result.detectedAmountMinor)
+        // 2026-11-15 14:30 -05:00 == 2026-11-15T19:30:00Z == 1794771000000L
+        val expectedMillis = java.time.LocalDateTime.of(2026, 11, 15, 14, 30)
+            .atZone(java.time.ZoneId.of("America/Bogota"))
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(expectedMillis, result.detectedDateUtcMillis)
+    }
+
+    @Test
+    fun leavesAmountNullWhenMultipleUnlabelledAmountsAreAmbiguous() {
+        val text = """
+            Comprobante de operación
+            $ 40.000
+            $ 75.000
+            Referencia AMB12345
+        """.trimIndent()
+
+        val result = ReceiptTextParser.parse(text, 1_700_000_000_000L)
+
+        assertNull(result.detectedAmountMinor)
+        assertEquals("MISSING_AMOUNT", result.reason)
+    }
+
+    @Test
+    fun unreadableBlankImagesAtDifferentTimesDoNotCollideOnContentHash() {
+        val first = ReceiptTextParser.parse("", 1_700_000_000_000L)
+        val second = ReceiptTextParser.parse("", 1_700_000_060_000L)
+
+        assertFalse(first.contentHash == second.contentHash)
+    }
 }

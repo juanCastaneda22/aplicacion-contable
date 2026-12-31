@@ -101,4 +101,22 @@ describe('AccountsPage', () => {
     expect(component.accounts()).toHaveLength(0);
     expect(component.hasArchivedAccounts()).toBe(true);
   });
+
+  it('supports creating a manual Efectivo (CASH) wallet account', async () => {
+    const fixture = TestBed.createComponent(AccountsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+
+    component.openCreate();
+    component.onBankPicked('CASH');
+    expect(component.formType).toBe('CASH');
+    component.formName = 'Billetera efectivo';
+    component.formInitialBalance = '250000';
+    await component.saveAccount();
+
+    expect(component.accounts()).toHaveLength(1);
+    expect(component.accounts()[0].bankCode).toBe('CASH');
+    expect(component.accounts()[0].type).toBe('CASH');
+    expect(component.accounts()[0].currentBalanceMinor).toBe(25_000_000);
+  });
 });

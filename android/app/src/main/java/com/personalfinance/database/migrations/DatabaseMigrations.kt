@@ -49,7 +49,25 @@ object DatabaseMigrations {
         }
     }
 
+    val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_transactions_status_date` ON `transactions` (`status`, `transaction_at`)",
+            )
+        }
+    }
+
+    val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "INSERT OR IGNORE INTO `banks` (`code`, `name`, `active`) VALUES ('CASH', 'Efectivo', 1)",
+            )
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
+        MIGRATION_2_3,
+        MIGRATION_3_4,
     )
 }

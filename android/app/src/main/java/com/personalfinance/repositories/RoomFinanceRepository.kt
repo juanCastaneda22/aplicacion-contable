@@ -1,11 +1,15 @@
 package com.personalfinance.repositories
 
 import com.personalfinance.database.FinanceDatabase
+import com.personalfinance.database.dao.AccountDirectionTotal
 import com.personalfinance.database.entities.AccountEntity
+import com.personalfinance.database.entities.BankEntity
 import com.personalfinance.database.entities.CategoryEntity
 import com.personalfinance.database.entities.TransactionEntity
 import com.personalfinance.database.entities.TransactionSourceEntity
 import com.personalfinance.domain.models.FinancialCalculator
+import java.time.Instant
+import java.time.YearMonth
 import java.util.UUID
 
 /**
@@ -23,16 +27,23 @@ class RoomFinanceRepository(
         } else {
             database.accountDao().getActive()
         }
-        val allTxs = database.transactionDao().getAll().map { it.toRecord() }
+        val totalsByAccount = database.transactionDao()
+            .sumConfirmedByAccountAfterCutoff(includeArchived)
+            .groupBy { it.accountId }
+
         return entities.map { entity ->
-            val base = entity.toRecord(entity.initialBalanceMinor)
-            base.copy(currentBalanceMinor = FinancialCalculator.computeAccountBalanceMinor(base, allTxs))
+            entity.toRecord(computeBalanceFromTotals(entity, totalsByAccount[entity.id].orEmpty()))
         }
     }
 
     override fun createAccount(input: CreateAccountInput): AccountRecord {
         FinanceValidators.validateCreateAccount(input)
         val bankCode = input.bankCode.trim().uppercase()
+        if (bankCode == "CASH" && database.bankDao().getByCode("CASH") == null) {
+            database.bankDao().insertAll(
+                listOf(BankEntity(code = "CASH", name = "Efectivo", active = true)),
+            )
+        }
         require(database.bankDao().getByCode(bankCode) != null) {
             "Bank not found: $bankCode"
         }
@@ -69,9 +80,8 @@ class RoomFinanceRepository(
             updatedAt = clockUtcMillis(),
         )
         database.accountDao().update(updated)
-        val allTxs = database.transactionDao().getAll().map { it.toRecord() }
-        val base = updated.toRecord(updated.initialBalanceMinor)
-        return base.copy(currentBalanceMinor = FinancialCalculator.computeAccountBalanceMinor(base, allTxs))
+        val totals = database.transactionDao().sumConfirmedForSingleAccountAfterCutoff(updated.id)
+        return updated.toRecord(computeBalanceFromTotals(updated, totals))
     }
 
     override fun archiveAccount(id: String, archived: Boolean): AccountRecord =
@@ -119,50 +129,60 @@ class RoomFinanceRepository(
         return updated.toRecord()
     }
 
+    override fun deleteCategory(id: String) {
+        val existing = database.categoryDao().getById(id)
+            ?: throw NoSuchElementException("Category not found: $id")
+        require(!existing.isSystem) { "No puedes eliminar una categoría base del sistema." }
+        val txCount = database.transactionDao().countByCategoryId(id)
+        require(txCount == 0) { "No puedes eliminar esta categoría porque tiene movimientos asociados." }
+        database.categoryDao().deleteCustomById(id)
+    }
+
     override fun getTransactions(query: TransactionQuery): List<TransactionRecord> {
         val accountsById = database.accountDao().getAll().associateBy { it.id }
         val categoriesById = database.categoryDao().getAll().associateBy { it.id }
-        val sourcesByTxId = database.transactionSourceDao().getAll().groupBy { it.transactionId }
+        val effectiveLimit = query.limit?.takeIf { it > 0 } ?: DEFAULT_MAX_QUERY_ROWS
+        val effectiveOffset = query.offset.coerceAtLeast(0)
 
-        return database.transactionDao().getAll()
-            .asSequence()
-            .filter { tx ->
-                val acc = accountsById[tx.accountId]
-                query.includeArchivedAccounts || (acc != null && acc.status == STATUS_ACTIVE)
-            }
-            .filter { tx ->
-                query.bankCode == null ||
-                    accountsById[tx.accountId]?.bankCode.equals(query.bankCode, ignoreCase = true)
-            }
-            .filter { query.accountId == null || it.accountId == query.accountId }
-            .filter { query.categoryId == null || it.categoryId == query.categoryId }
-            .filter { query.type == null || it.type == query.type.name }
-            .filter { query.status == null || it.status == query.status.name }
-            .filter { query.fromUtcMillis == null || it.transactionAt >= query.fromUtcMillis }
-            .filter { query.toUtcMillis == null || it.transactionAt <= query.toUtcMillis }
-            .filter {
-                query.search.isNullOrBlank() ||
-                    it.description.contains(query.search, ignoreCase = true)
-            }
-            .map { tx ->
-                val acc = accountsById[tx.accountId]
-                val cat = tx.categoryId?.let { categoriesById[it] }
-                val sources = sourcesByTxId[tx.id].orEmpty().map {
-                    TransactionSourceRecord(
-                        id = it.id,
-                        sourceType = it.sourceType,
-                        sourceIdentifier = it.sourceIdentifier,
-                        createdAt = it.createdAt,
-                    )
-                }
-                tx.toRecord(
-                    bankCode = acc?.bankCode,
-                    accountName = acc?.name,
-                    categoryName = cat?.name,
-                    sources = sources,
+        val rows = database.transactionDao().queryFilteredTransactions(
+            includeArchivedAccounts = query.includeArchivedAccounts,
+            bankCode = query.bankCode?.trim()?.takeIf { it.isNotEmpty() },
+            accountId = query.accountId?.trim()?.takeIf { it.isNotEmpty() },
+            categoryId = query.categoryId?.trim()?.takeIf { it.isNotEmpty() },
+            type = query.type?.name,
+            status = query.status?.name,
+            fromUtcMillis = query.fromUtcMillis,
+            toUtcMillis = query.toUtcMillis,
+            search = query.search?.trim()?.takeIf { it.isNotEmpty() },
+            limit = effectiveLimit,
+            offset = effectiveOffset,
+        )
+
+        if (rows.isEmpty()) return emptyList()
+
+        val sourcesByTxId = rows.map { it.id }
+            .chunked(SQLITE_BIND_CHUNK_SIZE)
+            .flatMap { chunk -> database.transactionSourceDao().getByTransactionIds(chunk) }
+            .groupBy { it.transactionId }
+
+        return rows.map { tx ->
+            val acc = accountsById[tx.accountId]
+            val cat = tx.categoryId?.let { categoriesById[it] }
+            val sources = sourcesByTxId[tx.id].orEmpty().map {
+                TransactionSourceRecord(
+                    id = it.id,
+                    sourceType = it.sourceType,
+                    sourceIdentifier = it.sourceIdentifier,
+                    createdAt = it.createdAt,
                 )
             }
-            .toList()
+            tx.toRecord(
+                bankCode = acc?.bankCode,
+                accountName = acc?.name,
+                categoryName = cat?.name,
+                sources = sources,
+            )
+        }
     }
 
     override fun createTransaction(input: CreateTransactionInput): TransactionRecord {
@@ -279,18 +299,123 @@ class RoomFinanceRepository(
         updateTransaction(UpdateTransactionInput(id = id, status = TransactionStatus.REVERSED))
 
     override fun getDashboard(query: DashboardQuery): DashboardData {
-        val accounts = database.accountDao().getAll().map { it.toRecord(it.initialBalanceMinor) }
-        val transactions = database.transactionDao().getAll().map { it.toRecord() }
+        val activeAccounts = getAccounts(includeArchived = false)
         val categories = database.categoryDao().getAll().map { it.toRecord() }
+        val now = clockUtcMillis()
+        val anchorMillis = query.toUtcMillis ?: now
+        val anchorYm = YearMonth.from(Instant.ofEpochMilli(anchorMillis).atZone(FinancialCalculator.BOGOTA_ZONE))
+        val sixMonthsStartMillis = anchorYm.minusMonths(5)
+            .atDay(1)
+            .atStartOfDay(FinancialCalculator.BOGOTA_ZONE)
+            .toInstant()
+            .toEpochMilli()
+        val anchorEndMillis = anchorYm.plusMonths(1)
+            .atDay(1)
+            .atStartOfDay(FinancialCalculator.BOGOTA_ZONE)
+            .toInstant()
+            .toEpochMilli() - 1L
 
-        return FinancialCalculator.computeDashboard(
-            accounts = accounts,
-            transactions = transactions,
-            categories = categories,
-            fromUtcMillis = query.fromUtcMillis,
-            toUtcMillis = query.toUtcMillis,
-            referenceUtcMillis = clockUtcMillis(),
+        val minWindowFrom = query.fromUtcMillis?.let { minOf(it, sixMonthsStartMillis) }
+        val maxWindowTo = query.toUtcMillis?.let { maxOf(it, anchorEndMillis) }
+
+        val windowTxs = database.transactionDao()
+            .getConfirmedInRange(minWindowFrom, maxWindowTo)
+            .map { it.toRecord() }
+
+        val availableCashMinor = activeAccounts
+            .filter { it.type != AccountType.CREDIT_CARD }
+            .sumOf { it.currentBalanceMinor }
+        val totalDebtMinor = activeAccounts
+            .filter { it.type == AccountType.CREDIT_CARD }
+            .sumOf { it.currentBalanceMinor.coerceAtLeast(0L) }
+
+        val confirmedInPeriod = windowTxs.filter { tx ->
+            (query.fromUtcMillis == null || tx.transactionAt >= query.fromUtcMillis) &&
+                (query.toUtcMillis == null || tx.transactionAt <= query.toUtcMillis)
+        }
+        val incomeMinor = confirmedInPeriod
+            .filter { it.type == TransactionType.INCOME }
+            .sumOf { it.amountMinor }
+        val grossExpenseMinor = confirmedInPeriod
+            .filter { it.type == TransactionType.EXPENSE }
+            .sumOf { it.amountMinor }
+        val refundsMinor = confirmedInPeriod
+            .filter { it.type == TransactionType.REFUND }
+            .sumOf { it.amountMinor }
+        val netExpenseMinor = (grossExpenseMinor - refundsMinor).coerceAtLeast(0L)
+        val netFlowMinor = incomeMinor - netExpenseMinor
+        val savingsRatePercent = if (incomeMinor > 0L) {
+            (netFlowMinor * 100.0) / incomeMinor.toDouble()
+        } else {
+            0.0
+        }
+
+        val monthlyComparison = FinancialCalculator.computeMonthlyComparison(
+            transactions = windowTxs,
+            anchorUtcMillis = anchorMillis,
+            monthsCount = 6,
         )
+        val categoryMap = categories.associateBy { it.id }
+        val expensesByCategory = FinancialCalculator.computeExpensesByCategory(confirmedInPeriod, categoryMap)
+
+        return DashboardData(
+            availableCashMinor = availableCashMinor,
+            totalDebtMinor = totalDebtMinor,
+            incomeMinor = incomeMinor,
+            expenseMinor = netExpenseMinor,
+            netFlowMinor = netFlowMinor,
+            savingsRatePercent = savingsRatePercent,
+            assetsMinor = availableCashMinor,
+            liabilitiesMinor = totalDebtMinor,
+            netWorthMinor = availableCashMinor - totalDebtMinor,
+            balanceLabel = "Saldo registrado",
+            accounts = activeAccounts,
+            monthlyComparison = monthlyComparison,
+            expensesByCategory = expensesByCategory,
+        )
+    }
+
+    override fun getAnnualIncomeTaxSummary(taxYear: Int): AnnualIncomeTaxSummary {
+        val (fromUtc, toUtc) = FinancialCalculator.taxYearBoundsUtc(taxYear)
+        val allAccounts = database.accountDao().getAll().map { it.toRecord(it.initialBalanceMinor) }
+        val yearTransactions = database.transactionDao()
+            .queryFilteredTransactions(
+                includeArchivedAccounts = true,
+                bankCode = null,
+                accountId = null,
+                categoryId = null,
+                type = null,
+                status = null,
+                fromUtcMillis = fromUtc,
+                toUtcMillis = toUtc,
+                search = null,
+                limit = DEFAULT_MAX_QUERY_ROWS,
+                offset = 0,
+            )
+            .map { it.toRecord() }
+
+        return FinancialCalculator.computeAnnualIncomeTaxSummary(
+            accounts = allAccounts,
+            transactions = yearTransactions,
+            taxYear = taxYear,
+        )
+    }
+
+    private fun computeBalanceFromTotals(
+        account: AccountEntity,
+        totals: List<AccountDirectionTotal>,
+    ): Long {
+        val credits = totals
+            .filter { it.direction == TransactionDirection.CREDIT.name }
+            .sumOf { it.totalMinor }
+        val debits = totals
+            .filter { it.direction == TransactionDirection.DEBIT.name }
+            .sumOf { it.totalMinor }
+        return if (account.productType == AccountType.CREDIT_CARD.name) {
+            account.initialBalanceMinor + debits - credits
+        } else {
+            account.initialBalanceMinor + credits - debits
+        }
     }
 
     private fun AccountEntity.toRecord(balanceMinor: Long): AccountRecord =
@@ -345,5 +470,7 @@ class RoomFinanceRepository(
     companion object {
         private const val STATUS_ACTIVE = "ACTIVE"
         private const val STATUS_ARCHIVED = "ARCHIVED"
+        private const val SQLITE_BIND_CHUNK_SIZE = 400
+        private const val DEFAULT_MAX_QUERY_ROWS = 50_000
     }
 }

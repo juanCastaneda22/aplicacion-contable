@@ -2,6 +2,7 @@ import { Injectable, InjectionToken, inject, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 import {
   Account,
+  AnnualIncomeTaxSummary,
   BankCode,
   BankIntegrationStatus,
   CajaSocialSmsConfig,
@@ -16,6 +17,7 @@ import {
   DashboardFilters,
   DashboardSummary,
   ExportBackupResult,
+  GoogleWalletConfig,
   ImportBackupResult,
   ImportHistoryRecord,
   IntegrationStatus,
@@ -33,6 +35,7 @@ import {
   TransactionFilters,
   UpdateAccount,
   UpdateCategory,
+  UpdateClassificationRule,
   UpdateTransaction,
 } from '../models/finance.models';
 import { FinanceBridge, FinanceBridgePlugin } from '../plugins/finance-bridge.plugin';
@@ -167,6 +170,14 @@ export class FinanceBridgeService {
     return this.bridge.setCajaSocialSmsConfig(input);
   }
 
+  async getGoogleWalletConfig(): Promise<GoogleWalletConfig> {
+    return this.bridge.getGoogleWalletConfig();
+  }
+
+  async setGoogleWalletConfig(input: { enabled: boolean }): Promise<GoogleWalletConfig> {
+    return this.bridge.setGoogleWalletConfig(input);
+  }
+
   async resolvePendingNotificationEvent(
     input: ResolvePendingNotificationInput,
   ): Promise<ResolvePendingNotificationResult> {
@@ -226,6 +237,10 @@ export class FinanceBridgeService {
     return this.bridge.updateCategory(input);
   }
 
+  async deleteCategory(id: string): Promise<void> {
+    await this.bridge.deleteCategory({ id });
+  }
+
   async getTransactions(filters: TransactionFilters = {}): Promise<Transaction[]> {
     const res = await this.bridge.getTransactions(filters);
     return res.transactions;
@@ -247,12 +262,24 @@ export class FinanceBridgeService {
     return this.bridge.getDashboard(filters);
   }
 
+  async getAnnualIncomeTaxSummary(taxYear = 2026): Promise<AnnualIncomeTaxSummary> {
+    return this.bridge.getAnnualIncomeTaxSummary({ taxYear });
+  }
+
   async getClassificationRules(): Promise<ClassificationRule[]> {
     return (await this.bridge.getClassificationRules()).rules;
   }
 
   async createClassificationRule(input: CreateClassificationRule): Promise<ClassificationRule> {
     return this.bridge.createClassificationRule(input);
+  }
+
+  async updateClassificationRule(input: UpdateClassificationRule): Promise<ClassificationRule> {
+    return this.bridge.updateClassificationRule(input);
+  }
+
+  async deleteClassificationRule(id: string): Promise<void> {
+    await this.bridge.deleteClassificationRule({ id });
   }
 
   async getSuggestedTransfers(): Promise<SuggestedTransfer[]> {

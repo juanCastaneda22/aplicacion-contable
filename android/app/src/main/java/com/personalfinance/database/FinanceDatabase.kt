@@ -45,7 +45,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         SettingEntity::class,
         PendingNotificationEventEntity::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = true,
 )
 abstract class FinanceDatabase : RoomDatabase() {
@@ -94,10 +94,11 @@ abstract class FinanceDatabase : RoomDatabase() {
                 super.onCreate(db)
                 val now = System.currentTimeMillis()
 
-                // Supported banks
+                // Supported banks and manual cash wallet
                 db.execSQL("INSERT OR IGNORE INTO banks (code, name, active) VALUES ('NEQUI', 'Nequi', 1)")
                 db.execSQL("INSERT OR IGNORE INTO banks (code, name, active) VALUES ('NU', 'Nu', 1)")
                 db.execSQL("INSERT OR IGNORE INTO banks (code, name, active) VALUES ('CAJA_SOCIAL', 'Banco Caja Social', 1)")
+                db.execSQL("INSERT OR IGNORE INTO banks (code, name, active) VALUES ('CASH', 'Efectivo', 1)")
 
                 // Seeded income categories
                 val incomeCategories = listOf(

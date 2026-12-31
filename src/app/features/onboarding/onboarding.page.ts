@@ -45,6 +45,7 @@ import {
   BankIntegrationStatus,
   CajaSocialSmsConfig,
   CaptureHealthStatus,
+  GoogleWalletConfig,
   ObfuscatedNotificationSample,
   PendingNotificationEvent,
 } from '../../core/models/finance.models';
@@ -314,6 +315,46 @@ import { bankShortCode, formatBogotaDateTime } from '../../shared/utils/format.u
                 }
               </div>
             }
+          </ion-card-content>
+        </ion-card>
+
+        <!-- Google Wallet optional credit-card purchase detection (disabled by default) -->
+        <ion-card class="context-card" data-testid="google-wallet-card">
+          <ion-card-content>
+            <div class="status-row">
+              <div>
+                <strong>Google Wallet — Tarjetas de crédito (opcional)</strong>
+                <p class="sms-hint">
+                  Envía compras con tarjeta detectadas a <strong>Pendientes</strong> para confirmación
+                  manual (preselecciona tu tarjeta automáticamente si solo tienes una tarjeta de crédito activa).
+                </p>
+                <p class="sms-hint">
+                  Evita duplicados cuando la app de tu banco o un SMS notifica la misma compra en pocos minutos.
+                </p>
+                <div class="wallet-badges">
+                  <span class="pill-badge warning">Pendiente de muestras reales</span>
+                  <span class="wallet-pkg" data-testid="google-wallet-install-status">
+                    @if (isSimulated()) {
+                      Simulación web · {{ googleWalletConfig().packageName }}
+                    } @else if (googleWalletConfig().installed) {
+                      App instalada · {{ googleWalletConfig().packageName }}
+                    } @else {
+                      App no detectada · {{ googleWalletConfig().packageName }}
+                    }
+                  </span>
+                </div>
+                <p class="sms-hint" style="margin-top: 6px;">
+                  Activa el <strong>Modo captura de muestras (local)</strong> abajo para verificar el formato
+                  exacto de notificación en tu dispositivo.
+                </p>
+              </div>
+              <ion-toggle
+                [checked]="googleWalletConfig().enabled"
+                [disabled]="savingGoogleWallet()"
+                (ionChange)="onGoogleWalletToggle($event.detail.checked)"
+                data-testid="google-wallet-toggle"
+              ></ion-toggle>
+            </div>
           </ion-card-content>
         </ion-card>
 
@@ -620,6 +661,19 @@ import { bankShortCode, formatBogotaDateTime } from '../../shared/utils/format.u
         font-size: 12px;
         color: var(--app-warning);
       }
+      .wallet-badges {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .wallet-pkg {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--app-text-secondary);
+        word-break: break-all;
+      }
     `,
   ],
 })
@@ -659,6 +713,13 @@ export class OnboardingPage implements OnInit, OnDestroy {
   readonly openPendingCount = signal<number>(0);
   readonly captureHealth = signal<CaptureHealthStatus | null>(null);
   readonly savingSms = signal<boolean>(false);
+  readonly savingGoogleWallet = signal<boolean>(false);
+  readonly googleWalletConfig = signal<GoogleWalletConfig>({
+    enabled: false,
+    packageName: 'com.google.android.apps.walletnfcrel',
+    installed: false,
+    formatValidated: false,
+  });
   readonly showDiagnostics = signal<boolean>(false);
   readonly showSampleCapture = signal<boolean>(false);
   readonly sampleCaptureEnabled = signal<boolean>(false);
@@ -739,7 +800,7 @@ export class OnboardingPage implements OnInit, OnDestroy {
       }
     });
     await this.refreshContextData();
-    await this.loadSmsConfig();
+    await Promise.all([this.loadSmsConfig(), this.loadGoogleWalletConfig()]);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.visibilityHandler);
     }
@@ -831,6 +892,32 @@ export class OnboardingPage implements OnInit, OnDestroy {
     }
   }
 
+  async onGoogleWalletToggle(checked: boolean): Promise<void> {
+    if (this.savingGoogleWallet() || checked === this.googleWalletConfig().enabled) return;
+    try {
+      this.savingGoogleWallet.set(true);
+      const saved = await this.financeBridge.setGoogleWalletConfig({ enabled: checked });
+      this.googleWalletConfig.set(saved);
+      const toast = await this.toastCtrl.create({
+        message: saved.enabled
+          ? 'Google Wallet activado (revisión asistida)'
+          : 'Google Wallet desactivado',
+        duration: 2200,
+        color: 'success',
+      });
+      await toast.present();
+    } catch (err) {
+      const toast = await this.toastCtrl.create({
+        message: err instanceof Error ? err.message : 'Error guardando configuración de Google Wallet',
+        duration: 3000,
+        color: 'danger',
+      });
+      await toast.present();
+    } finally {
+      this.savingGoogleWallet.set(false);
+    }
+  }
+
   isSmsDirty(): boolean {
     return (
       this.smsEnabled !== this.smsInitialSnapshot.enabled ||
@@ -899,6 +986,10 @@ export class OnboardingPage implements OnInit, OnDestroy {
 
   reasonLabel(reason: string): string {
     switch (reason) {
+      case 'GOOGLE_WALLET_REVIEW':
+        return 'Pago con Google Wallet por confirmar';
+      case 'RECEIPT_IMAGE_REVIEW':
+        return 'Comprobante en imagen';
       case 'SMS_CONFIRMATION_REQUIRED':
         return 'SMS por confirmar';
       case 'CONFIRMATION_REQUIRED':
@@ -939,18 +1030,24 @@ export class OnboardingPage implements OnInit, OnDestroy {
     this.smsAvailableApps.set(cfg.availableApps);
   }
 
+  private async loadGoogleWalletConfig(): Promise<void> {
+    const cfg = await this.financeBridge.getGoogleWalletConfig();
+    this.googleWalletConfig.set(cfg);
+  }
+
   private async refreshAll(): Promise<void> {
     await this.financeBridge.refreshStatus();
     await this.refreshContextData();
   }
 
   private async refreshContextData(): Promise<void> {
-    const [accounts, pendingEvents, openPendingCount, health, sampleStatus] = await Promise.all([
+    const [accounts, pendingEvents, openPendingCount, health, sampleStatus, walletCfg] = await Promise.all([
       this.financeBridge.getAccounts(false),
       this.financeBridge.getPendingNotificationEvents(),
       this.financeBridge.getOpenPendingCount(),
       this.financeBridge.getCaptureHealth(),
       this.financeBridge.getSampleCaptureStatus(),
+      this.financeBridge.getGoogleWalletConfig(),
     ]);
     this.accounts.set(accounts);
     this.pendingEvents.set(pendingEvents);
@@ -958,5 +1055,6 @@ export class OnboardingPage implements OnInit, OnDestroy {
     this.captureHealth.set(health);
     this.sampleCaptureEnabled.set(sampleStatus.enabled);
     this.capturedSamples.set(sampleStatus.samples);
+    this.googleWalletConfig.set(walletCfg);
   }
 }

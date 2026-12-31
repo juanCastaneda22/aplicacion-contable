@@ -186,10 +186,13 @@ class CajaSocialSmsParser(
         val amountMinor = CopAmountParser.parseToMinor(rawAmount) ?: return null
 
         val normOp = NotificationFilter.normalizeForFilter(operationLabel)
+        val hasInflowOp = INFLOW_CUES.containsMatchIn(normOp)
+        val hasOutflowOp = OUTFLOW_CUES.containsMatchIn(normOp) ||
+            (!hasInflowOp && Regex("""^pagos?\b""").containsMatchIn(normOp))
         val direction: TransactionDirection? = when {
             normOp.contains("cuentas propias") -> null
-            OUTFLOW_CUES.containsMatchIn(normOp) -> TransactionDirection.DEBIT
-            INFLOW_CUES.containsMatchIn(normOp) -> TransactionDirection.CREDIT
+            hasOutflowOp && !hasInflowOp -> TransactionDirection.DEBIT
+            hasInflowOp && !hasOutflowOp -> TransactionDirection.CREDIT
             else -> null
         }
         val type: TransactionType? = when {

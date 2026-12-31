@@ -5,6 +5,9 @@ import com.personalfinance.notifications.NotificationFilter
 import com.personalfinance.repositories.TransactionDirection
 import com.personalfinance.repositories.TransactionType
 import java.security.MessageDigest
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 
 /**
  * Deterministic, offline-only parser that converts OCR text extracted from a
@@ -28,6 +31,7 @@ object ReceiptTextParser {
         val redactedSummary: String,
         val contentHash: String,
         val reason: String,
+        val detectedDateUtcMillis: Long = 0L,
     )
 
     fun parse(ocrText: String, receivedAtUtcMillis: Long): ParsedReceipt {
@@ -41,6 +45,7 @@ object ReceiptTextParser {
         val directionAndType = detectDirectionAndType(normalized)
         val amountMinor = extractPrimaryAmountMinor(cleaned)
         val reference = extractReference(cleaned)
+        val detectedDateMillis = extractReceiptDateUtcMillis(cleaned, receivedAtUtcMillis)
         val counterparty = extractCounterparty(cleaned)
         val summary = buildRedactedSummary(
             bankLabel = bankLabel,
@@ -49,13 +54,19 @@ object ReceiptTextParser {
             rawText = cleaned,
             counterparty = counterparty,
         )
-        val hashSource = listOf(
-            bankCode,
-            directionAndType.first?.name.orEmpty(),
-            amountMinor?.toString().orEmpty(),
-            reference.orEmpty(),
-            normalized.take(240),
-        ).joinToString("|")
+        val hashSource = if (cleaned.isBlank()) {
+            // Blank/unreadable images include receipt timestamp so separate unreadable shares
+            // are not permanently suppressed after dismissing an earlier unreadable image.
+            "UNREADABLE|$receivedAtUtcMillis"
+        } else {
+            listOf(
+                bankCode,
+                directionAndType.first?.name.orEmpty(),
+                amountMinor?.toString().orEmpty(),
+                reference.orEmpty(),
+                normalized.take(240),
+            ).joinToString("|")
+        }
 
         val reason = when {
             cleaned.isBlank() -> "RECEIPT_IMAGE_REVIEW"
@@ -73,6 +84,7 @@ object ReceiptTextParser {
             redactedSummary = summary,
             contentHash = sha256(hashSource),
             reason = reason,
+            detectedDateUtcMillis = detectedDateMillis,
         )
     }
 
@@ -210,9 +222,16 @@ object ReceiptTextParser {
         val prioritizedCandidates = mutableListOf<Long>()
         val fallbackCandidates = mutableListOf<Long>()
 
-        for (line in lines) {
+        for (i in lines.indices) {
+            val line = lines[i]
             val normalizedLine = NotificationFilter.normalizeForFilter(line)
             if (IGNORED_AMOUNT_LINE.containsMatchIn(normalizedLine)) continue
+
+            val prevNormalized = if (i > 0) NotificationFilter.normalizeForFilter(lines[i - 1]) else ""
+            val prevIsStandalonePriorityLabel =
+                prevNormalized.isNotEmpty() &&
+                    !AMOUNT_PATTERN.containsMatchIn(lines[i - 1]) &&
+                    STANDALONE_PRIORITY_AMOUNT_LABEL.matches(prevNormalized)
 
             val matches = AMOUNT_PATTERN.findAll(line).toList()
             for (match in matches) {
@@ -222,7 +241,7 @@ object ReceiptTextParser {
                 val prefix = NotificationFilter.normalizeForFilter(line.substring(prefixStart, match.range.first))
                 if (IGNORED_AMOUNT_CONTEXT_BEFORE.containsMatchIn(prefix)) continue
 
-                if (PRIORITY_AMOUNT_LINE.containsMatchIn(normalizedLine)) {
+                if (PRIORITY_AMOUNT_LINE.containsMatchIn(normalizedLine) || prevIsStandalonePriorityLabel) {
                     prioritizedCandidates.add(parsed)
                 } else {
                     fallbackCandidates.add(parsed)
@@ -230,11 +249,80 @@ object ReceiptTextParser {
             }
         }
 
-        if (prioritizedCandidates.isNotEmpty()) {
-            return prioritizedCandidates.first()
+        val distinctPriority = prioritizedCandidates.distinct()
+        if (distinctPriority.size == 1) {
+            return distinctPriority.first()
+        }
+        if (distinctPriority.size > 1) {
+            // Multiple different priority-labelled amounts -> leave null for manual entry.
+            return null
         }
         val distinctFallback = fallbackCandidates.distinct()
-        return if (distinctFallback.size == 1) distinctFallback.first() else fallbackCandidates.firstOrNull()
+        return if (distinctFallback.size == 1) distinctFallback.first() else null
+    }
+
+    private fun extractReceiptDateUtcMillis(text: String, fallbackUtcMillis: Long): Long {
+        if (text.isBlank()) return fallbackUtcMillis
+        val normalized = NotificationFilter.normalizeForFilter(text)
+        val parsedDate: LocalDate? = parseSpanishTextDate(normalized)
+            ?: parseIsoDate(normalized)
+            ?: parseSlashDate(normalized)
+        if (parsedDate == null) return fallbackUtcMillis
+
+        val parsedTime = parseReceiptTime(normalized)
+        val zone = ZoneId.of("America/Bogota")
+        val candidateMillis = if (parsedTime != null) {
+            parsedDate.atTime(parsedTime).atZone(zone).toInstant().toEpochMilli()
+        } else {
+            val fallbackLocal = java.time.Instant.ofEpochMilli(fallbackUtcMillis).atZone(zone)
+            if (fallbackLocal.toLocalDate() == parsedDate) {
+                fallbackUtcMillis
+            } else {
+                parsedDate.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+            }
+        }
+        val maxAllowedFutureMs = fallbackUtcMillis + 24L * 60L * 60L * 1000L
+        return if (candidateMillis in MIN_VALID_RECEIPT_EPOCH_MS..maxAllowedFutureMs) {
+            candidateMillis
+        } else {
+            fallbackUtcMillis
+        }
+    }
+
+    private fun parseSpanishTextDate(normalized: String): LocalDate? {
+        val m = SPANISH_TEXT_DATE_PATTERN.find(normalized) ?: return null
+        val day = m.groupValues[1].toIntOrNull() ?: return null
+        val monthToken = m.groupValues[2].trim()
+        val year = m.groupValues[3].toIntOrNull() ?: return null
+        val month = SPANISH_MONTHS[monthToken] ?: SPANISH_MONTHS[monthToken.take(3)] ?: return null
+        return runCatching { LocalDate.of(year, month, day) }.getOrNull()
+    }
+
+    private fun parseIsoDate(normalized: String): LocalDate? {
+        val m = ISO_DATE_PATTERN.find(normalized) ?: return null
+        val year = m.groupValues[1].toIntOrNull() ?: return null
+        val month = m.groupValues[2].toIntOrNull() ?: return null
+        val day = m.groupValues[3].toIntOrNull() ?: return null
+        return runCatching { LocalDate.of(year, month, day) }.getOrNull()
+    }
+
+    private fun parseSlashDate(normalized: String): LocalDate? {
+        val m = SLASH_DATE_PATTERN.find(normalized) ?: return null
+        val day = m.groupValues[1].toIntOrNull() ?: return null
+        val month = m.groupValues[2].toIntOrNull() ?: return null
+        val rawYear = m.groupValues[3].toIntOrNull() ?: return null
+        val year = if (rawYear < 100) 2000 + rawYear else rawYear
+        return runCatching { LocalDate.of(year, month, day) }.getOrNull()
+    }
+
+    private fun parseReceiptTime(normalized: String): LocalTime? {
+        val m = TIME_PATTERN.find(normalized) ?: return null
+        var hour = m.groupValues[1].toIntOrNull() ?: return null
+        val minute = m.groupValues[2].toIntOrNull() ?: return null
+        val meridiem = m.groupValues[3].replace(".", "").replace(" ", "").lowercase()
+        if (meridiem == "pm" && hour in 1..11) hour += 12
+        if (meridiem == "am" && hour == 12) hour = 0
+        return runCatching { LocalTime.of(hour, minute) }.getOrNull()
     }
 
     private fun extractReference(text: String): String? {
@@ -313,12 +401,41 @@ object ReceiptTextParser {
         """\b(valor|cuanto|monto|total\s+pagado|total|enviaste|pagaste|recibiste|importe)\b""",
         RegexOption.IGNORE_CASE,
     )
+    private val STANDALONE_PRIORITY_AMOUNT_LABEL = Regex(
+        """^[¿?]?\s*(?:valor(?:\s+enviado|\s+pagado|\s+de\s+la\s+transaccion)?|cuanto|monto|total(?:\s+pagado)?|importe)\s*[?:]?\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val IGNORED_AMOUNT_LINE = Regex(
-        """\b(costo|comision|tarifa|iva|saldo\s+disponible|nuevo\s+saldo|tu\s+saldo|cupo\s+disponible)\b""",
+        """\b(costo|comision|tarifa|iva|gmf|4\s*x\s*1\.?000|impuesto|saldo\s+disponible|nuevo\s+saldo|tu\s+saldo|cupo\s+disponible)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val IGNORED_AMOUNT_CONTEXT_BEFORE = Regex(
-        """\b(saldo|disponible|costo|comision|tarifa|iva|cupo|limite)\s*(?:es|actual|total|disponible|:)?\s*$""",
+        """\b(saldo|disponible|costo|comision|tarifa|iva|gmf|impuesto|cupo|limite)\s*(?:es|actual|total|disponible|:)?\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private const val MIN_VALID_RECEIPT_EPOCH_MS = 1_577_836_800_000L // 2020-01-01T00:00:00Z
+    private val SPANISH_MONTHS = mapOf(
+        "ene" to 1, "enero" to 1,
+        "feb" to 2, "febrero" to 2,
+        "mar" to 3, "marzo" to 3,
+        "abr" to 4, "abril" to 4,
+        "may" to 5, "mayo" to 5,
+        "jun" to 6, "junio" to 6,
+        "jul" to 7, "julio" to 7,
+        "ago" to 8, "agosto" to 8,
+        "sep" to 9, "sept" to 9, "septiembre" to 9,
+        "oct" to 10, "octubre" to 10,
+        "nov" to 11, "noviembre" to 11,
+        "dic" to 12, "diciembre" to 12,
+    )
+    private val SPANISH_TEXT_DATE_PATTERN = Regex(
+        """\b(\d{1,2})\s+(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|sept|octubre|noviembre|diciembre|ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)\.?(?:\s+de|\s+del|,)?\s+(20\d{2})\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ISO_DATE_PATTERN = Regex("""\b(20\d{2})[-/.](0[1-9]|1[0-2])[-/.](0[1-9]|[12]\d|3[01])\b""")
+    private val SLASH_DATE_PATTERN = Regex("""\b(0?[1-9]|[12]\d|3[01])[/-](0?[1-9]|1[0-2])[/-](20\d{2}|\d{2})\b""")
+    private val TIME_PATTERN = Regex(
+        """\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?:\s*([ap]\.?\s*m\.?))?(?!\d)""",
         RegexOption.IGNORE_CASE,
     )
     private val REFERENCE_PATTERN = Regex(

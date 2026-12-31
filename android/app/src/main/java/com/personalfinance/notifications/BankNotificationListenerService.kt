@@ -18,6 +18,8 @@ import com.personalfinance.integrations.cajasocial.CajaSocialParser
 import com.personalfinance.integrations.cajasocial.CajaSocialSmsParser
 import com.personalfinance.integrations.nequi.NequiParser
 import com.personalfinance.integrations.nu.NuParser
+import com.personalfinance.integrations.wallet.GoogleWalletNotificationParser
+import com.personalfinance.integrations.wallet.GoogleWalletParseResult
 import com.personalfinance.repositories.AutomationRepository
 import com.personalfinance.repositories.PendingEventRecordResult
 import java.util.Collections
@@ -39,6 +41,7 @@ class BankNotificationListenerService : NotificationListenerService() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var processor: NotificationProcessor
     private lateinit var cajaSocialSmsParser: CajaSocialSmsParser
+    private lateinit var googleWalletParser: GoogleWalletNotificationParser
     private lateinit var automationRepo: AutomationRepository
     private lateinit var diagnostics: NotificationDiagnosticsStore
     private lateinit var registry: AuthorizedBankRegistry
@@ -59,6 +62,7 @@ class BankNotificationListenerService : NotificationListenerService() {
             listOf(NequiParser(), NuParser(), CajaSocialParser()),
         )
         cajaSocialSmsParser = CajaSocialSmsParser()
+        googleWalletParser = GoogleWalletNotificationParser()
         automationRepo = AutomationRepository(FinanceDatabase.getInstance(applicationContext))
 
         processor = NotificationProcessor(
@@ -93,7 +97,7 @@ class BankNotificationListenerService : NotificationListenerService() {
                             bankCode = bankCode,
                             packageName = raw.packageName,
                             sourceIdentifier = parsed.sourceIdentifier,
-                            postedAtUtcMillis = raw.postedAtUtcMillis,
+                            postedAtUtcMillis = parsed.transactionAtUtcMillis,
                             pending = parsed,
                         )
                         if (recorded is PendingEventRecordResult.Inserted) {
@@ -186,8 +190,10 @@ class BankNotificationListenerService : NotificationListenerService() {
             registry.isBankEnabled(BankCode.CAJA_SOCIAL) &&
             configuredSmsApp.isNotEmpty() &&
             pkg == configuredSmsApp
+        val isGoogleWalletPkg = AuthorizedBankRegistry.isGoogleWalletEnabled(applicationContext) &&
+            pkg == AuthorizedBankRegistry.GOOGLE_WALLET_PACKAGE
         // Fast-path reject unauthorized packages before reading notification extras.
-        if (!isVerifiedBankPkg && !isSmsPkg) return
+        if (!isVerifiedBankPkg && !isSmsPkg && !isGoogleWalletPkg) return
 
         val notification = statusBarNotification.notification ?: return
         val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
@@ -230,21 +236,25 @@ class BankNotificationListenerService : NotificationListenerService() {
         )
 
         if (SampleCaptureSession.isEnabled()) {
-            val sourceType = if (isSmsPkg && !isVerifiedBankPkg) "SMS" else "BANK_APP"
-            val bankHint = if (isSmsPkg && !isVerifiedBankPkg) {
-                BankCode.CAJA_SOCIAL.name
-            } else {
-                registry.resolveBank(pkg)?.name
+            val sourceType = when {
+                isGoogleWalletPkg -> "WALLET"
+                isSmsPkg && !isVerifiedBankPkg -> "SMS"
+                else -> "BANK_APP"
+            }
+            val bankHint = when {
+                isGoogleWalletPkg -> AutomationRepository.GOOGLE_WALLET_BANK_CODE
+                isSmsPkg && !isVerifiedBankPkg -> BankCode.CAJA_SOCIAL.name
+                else -> registry.resolveBank(pkg)?.name
             }
             SampleCaptureSession.recordIfEnabled(raw, sourceType, bankHint)
         }
 
         executor.execute {
             runCatching {
-                if (isSmsPkg && !isVerifiedBankPkg) {
-                    processCajaSocialSms(raw)
-                } else {
-                    processor.process(raw)
+                when {
+                    isGoogleWalletPkg -> processGoogleWallet(raw)
+                    isSmsPkg && !isVerifiedBankPkg -> processCajaSocialSms(raw)
+                    else -> processor.process(raw)
                 }
             }.onFailure { Log.w(TAG, "processing error type=${it.javaClass.simpleName}") }
         }
@@ -259,6 +269,29 @@ class BankNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private fun processGoogleWallet(raw: RawBankNotification) {
+        when (val result = googleWalletParser.parse(raw)) {
+            is GoogleWalletParseResult.PendingReview -> {
+                val recorded = automationRepo.recordGoogleWalletPendingEvent(
+                    packageName = raw.packageName,
+                    postedAtUtcMillis = result.transactionAtUtcMillis,
+                    pending = result,
+                )
+                if (recorded is PendingEventRecordResult.Inserted) {
+                    AssistedNotificationManager.showPendingEventNotification(
+                        applicationContext,
+                        recorded.event,
+                    )
+                    FinanceBridgePlugin.notifyTransactionsChanged()
+                }
+            }
+            is GoogleWalletParseResult.Ignored -> {
+                // Sanitized reason code only — never log titles, merchants, or amounts.
+                Log.d(TAG, "wallet ignored reason=${result.reason}")
+            }
+        }
+    }
+
     private fun processCajaSocialSms(raw: RawBankNotification) {
         val senders = AuthorizedBankRegistry.loadCajaSocialSmsSenders(applicationContext)
         val smsParser = CajaSocialSmsParser(validatedSenders = senders)
@@ -268,7 +301,7 @@ class BankNotificationListenerService : NotificationListenerService() {
                     bankCode = BankCode.CAJA_SOCIAL,
                     packageName = "SMS",
                     sourceIdentifier = result.sourceIdentifier,
-                    postedAtUtcMillis = raw.postedAtUtcMillis,
+                    postedAtUtcMillis = result.transactionAtUtcMillis,
                     pending = result,
                 )
                 if (recorded is PendingEventRecordResult.Inserted) {
@@ -307,7 +340,7 @@ class BankNotificationListenerService : NotificationListenerService() {
                     bankCode = BankCode.CAJA_SOCIAL,
                     packageName = "SMS",
                     sourceIdentifier = pending.sourceIdentifier,
-                    postedAtUtcMillis = raw.postedAtUtcMillis,
+                    postedAtUtcMillis = pending.transactionAtUtcMillis,
                     pending = pending,
                 )
                 if (recorded is PendingEventRecordResult.Inserted) {

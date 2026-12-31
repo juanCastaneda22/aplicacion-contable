@@ -1,8 +1,11 @@
 import { PluralEsPipe } from '../pipes/plural-es.pipe';
 import {
   accountDisplayLabel,
+  bankLabel,
   bogotaCurrentYearMonth,
   bogotaDateParts,
+  bogotaEndOfDayUtc,
+  bogotaStartOfDayUtc,
   cleanTransactionTitle,
   formatAccountLabel,
   formatCompactCop,
@@ -12,6 +15,7 @@ import {
   parseCopToMinor,
   priorityLabel,
   sourceTypeLabel,
+  taxYearBoundsUtc,
   toDateInputValue,
 } from './format.utils';
 
@@ -46,11 +50,22 @@ describe('format.utils', () => {
     expect(bogotaCurrentYearMonth(dec31EveningBogota)).toEqual({ year: 2026, month: 11 });
   });
 
-  it('translates NOTIFICATION_ASSISTED and avoids repeating bank name', () => {
+  it('translates NOTIFICATION_ASSISTED, RECEIPT_IMAGE and external OCR bank names', () => {
     expect(sourceTypeLabel('NOTIFICATION_ASSISTED')).toBe('Notificación asistida');
     expect(sourceTypeLabel('SMS_ASSISTED')).toBe('SMS asistido');
+    expect(sourceTypeLabel('RECEIPT_IMAGE')).toBe('Comprobante en imagen');
+    expect(bankLabel('BANCOLOMBIA')).toBe('Bancolombia');
+    expect(bankLabel('OTHER')).toBe('Banco no identificado');
     expect(accountDisplayLabel('Nequi', 'NEQUI')).toBe('Nequi');
     expect(formatAccountLabel('Cuenta Nómina', 'CAJA_SOCIAL')).toBe('Cuenta Nómina · Banco Caja Social');
+  });
+
+  it('computes Bogota day and tax year UTC boundaries accurately', () => {
+    expect(new Date(bogotaStartOfDayUtc('2026-01-01')).toISOString()).toBe('2026-01-01T05:00:00.000Z');
+    expect(new Date(bogotaEndOfDayUtc('2026-12-31')).toISOString()).toBe('2027-01-01T04:59:59.999Z');
+    const y2026 = taxYearBoundsUtc(2026);
+    expect(new Date(y2026.fromUtcMillis).toISOString()).toBe('2026-01-01T05:00:00.000Z');
+    expect(new Date(y2026.toUtcMillis).toISOString()).toBe('2027-01-01T04:59:59.999Z');
   });
 
   it('cleans verbose bank notification titles', () => {

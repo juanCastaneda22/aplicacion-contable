@@ -39,4 +39,33 @@ describe('ImportsPage', () => {
     await comp.confirmImport();
     expect(comp.history()).toHaveLength(1);
   });
+
+  it('rejects files exceeding the 5 MB safety limit without crashing', async () => {
+    const webBridge = new FinanceBridgeWeb();
+    await TestBed.configureTestingModule({
+      imports: [ImportsPage],
+      providers: [
+        provideRouter([]),
+        { provide: FINANCE_BRIDGE_TOKEN, useValue: webBridge },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(ImportsPage);
+    const comp = fixture.componentInstance;
+    await comp.ngOnInit();
+
+    const oversizedFile = {
+      name: 'huge.csv',
+      size: 6 * 1024 * 1024,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    } as unknown as File;
+
+    await comp.onFileSelected({
+      target: { files: [oversizedFile] },
+    } as unknown as Event);
+
+    expect(comp.isErrorMessage()).toBe(true);
+    expect(comp.statusMessage()).toContain('5 MB');
+    expect(comp.contentBase64).toBe('');
+  });
 });

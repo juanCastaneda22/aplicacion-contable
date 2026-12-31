@@ -138,7 +138,7 @@ import {
             title="Todo al día"
             description="No tienes notificaciones ni movimientos pendientes por revisar."
             actionLabel="Configurar bancos y notificaciones"
-            (action)="goToNotificationSettings()"
+            (actionClick)="goToNotificationSettings()"
           ></app-empty-state>
         } @else {
           <div class="summary-bar">
@@ -577,7 +577,16 @@ export class PendingPage implements OnInit, OnDestroy {
     const ev = this.completingEvent();
     if (!ev) return [];
     const active = this.accounts().filter((a) => !a.archived);
-    if (ev.reason === 'RECEIPT_IMAGE_REVIEW' || ev.bankCode === ('OTHER' as unknown as typeof ev.bankCode)) {
+    if (ev.bankCode === 'GOOGLE_WALLET' || ev.reason === 'GOOGLE_WALLET_REVIEW') {
+      return [...active].sort(
+        (a, b) => (a.type === 'CREDIT_CARD' ? 0 : 1) - (b.type === 'CREDIT_CARD' ? 0 : 1),
+      );
+    }
+    if (
+      ev.reason === 'RECEIPT_IMAGE_REVIEW' ||
+      ev.sourceIdentifier.startsWith('receipt:') ||
+      ev.bankCode === 'OTHER'
+    ) {
       return active;
     }
     const matching = active.filter((a) => a.bankCode === ev.bankCode);
@@ -913,6 +922,8 @@ export class PendingPage implements OnInit, OnDestroy {
 
   reasonLabel(reason: string): string {
     switch (reason) {
+      case 'GOOGLE_WALLET_REVIEW':
+        return 'Pago con Google Wallet por confirmar';
       case 'RECEIPT_IMAGE_REVIEW':
         return 'Comprobante en imagen';
       case 'SMS_CONFIRMATION_REQUIRED':
