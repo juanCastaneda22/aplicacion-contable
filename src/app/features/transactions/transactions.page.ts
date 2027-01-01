@@ -80,6 +80,7 @@ import {
   bogotaEndOfDayUtc,
   bogotaStartOfDayUtc,
   cleanTransactionTitle,
+  computeGmfMinor,
   formatAccountLabel,
   formatBogotaDateTime,
   formatBogotaTime,
@@ -450,7 +451,7 @@ interface GroupedTransactions {
                 </ion-item>
                 @if (formType === 'TRANSFER' || formType === 'ADJUSTMENT') {
                   <ion-item>
-                    <ion-select label="Dirección" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formDirection">
+                    <ion-select label="Dirección" labelPlacement="stacked" okText="Aceptar" cancelText="Cancelar" [(ngModel)]="formDirection" (ngModelChange)="syncFormGmfState()">
                       <ion-select-option value="CREDIT">Entrada (crédito)</ion-select-option>
                       <ion-select-option value="DEBIT">Salida (débito)</ion-select-option>
                     </ion-select>
@@ -469,6 +470,27 @@ interface GroupedTransactions {
                     (ngModelChange)="onAmountInput($event)"
                   ></ion-input>
                 </ion-item>
+                @if (shouldShowGmfOption()) {
+                  <ion-item lines="none">
+                    <ion-checkbox [(ngModel)]="formIncludeGmf" labelPlacement="end">
+                      Registrar 4×1000 (GMF) sugerido
+                    </ion-checkbox>
+                  </ion-item>
+                  @if (formIncludeGmf) {
+                    <ion-item>
+                      <span slot="start" class="currency-prefix">$</span>
+                      <ion-input
+                        label="Valor 4×1000 (editable, COP)"
+                        labelPlacement="stacked"
+                        type="text"
+                        inputmode="numeric"
+                        class="tabular-nums"
+                        [ngModel]="formGmfAmount"
+                        (ngModelChange)="onGmfAmountInput($event)"
+                      ></ion-input>
+                    </ion-item>
+                  }
+                }
                 <ion-item button [detail]="true" (click)="categoryPickerOpen.set(true)">
                   <ion-label>
                     <p>Categoría</p>
@@ -525,7 +547,7 @@ interface GroupedTransactions {
         title="Seleccionar cuenta"
         [options]="accountPickerOptions()"
         [selectedValue]="formAccountId"
-        (selected)="formAccountId = $event"
+        (selected)="onAccountPicked($event)"
         (dismissed)="accountPickerOpen.set(false)"
       ></app-sheet-picker-modal>
 
@@ -810,6 +832,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
   private originalTransactionAt: number | null = null;
   private originalFormDate = '';
   saveFutureRule = false;
+  formIncludeGmf = true;
+  formGmfAmount = '';
+  private formGmfManuallyEdited = false;
 
   readonly formatCopMinor = formatCopMinor;
   readonly formatBogotaDateTime = formatBogotaDateTime;
@@ -1051,6 +1076,48 @@ export class TransactionsPage implements OnInit, OnDestroy {
 
   onAmountInput(value: string): void {
     this.formAmount = formatCopInputMask(value ?? '');
+    if (!this.formGmfManuallyEdited) {
+      this.syncFormGmfAmount();
+    }
+  }
+
+  onAccountPicked(accountId: string): void {
+    this.formAccountId = accountId;
+    this.formGmfManuallyEdited = false;
+    this.syncFormGmfState();
+  }
+
+  onGmfAmountInput(value: string): void {
+    this.formGmfManuallyEdited = true;
+    this.formGmfAmount = formatCopInputMask(value ?? '');
+  }
+
+  shouldShowGmfOption(): boolean {
+    if (this.editingId()) return false;
+    if (this.formDirection !== 'DEBIT') return false;
+    if (this.formType !== 'TRANSFER' && this.formType !== 'EXPENSE') return false;
+    const acc = this.accounts().find((a) => a.id === this.formAccountId);
+    return Boolean(acc?.gmfEnabled);
+  }
+
+  syncFormGmfState(): void {
+    if (this.shouldShowGmfOption()) {
+      this.formIncludeGmf = true;
+      this.syncFormGmfAmount();
+    } else {
+      this.formIncludeGmf = false;
+      this.formGmfAmount = '';
+    }
+  }
+
+  private syncFormGmfAmount(): void {
+    try {
+      const minor = parseCopToMinor(this.formAmount || '0', false);
+      const gmf = computeGmfMinor(minor);
+      this.formGmfAmount = gmf > 0 ? formatCopInputMask(String(gmf / 100).replace('.', ',')) : '';
+    } catch {
+      this.formGmfAmount = '';
+    }
   }
 
   selectedAccountLabel(): string {
@@ -1083,6 +1150,7 @@ export class TransactionsPage implements OnInit, OnDestroy {
   selectFormType(type: TransactionType): void {
     this.formType = type;
     this.onTypeChange();
+    this.syncFormGmfState();
   }
 
   async onCategoryPicked(val: string): Promise<void> {
@@ -1153,6 +1221,8 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.originalFormDate = '';
     this.formStatus = 'CONFIRMED';
     this.saveFutureRule = false;
+    this.formGmfManuallyEdited = false;
+    this.syncFormGmfState();
     this.formError.set(null);
     this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
@@ -1173,6 +1243,9 @@ export class TransactionsPage implements OnInit, OnDestroy {
     this.originalFormDate = this.formDate;
     this.formStatus = tx.status;
     this.saveFutureRule = false;
+    this.formIncludeGmf = false;
+    this.formGmfAmount = '';
+    this.formGmfManuallyEdited = false;
     this.formError.set(null);
     this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
@@ -1289,7 +1362,15 @@ export class TransactionsPage implements OnInit, OnDestroy {
           ruleSaved = true;
         }
       } else {
-        await this.bridge.createTransaction({
+        const shouldRecordGmf =
+          this.shouldShowGmfOption() &&
+          this.formIncludeGmf &&
+          (this.formStatus === 'CONFIRMED' || this.formStatus === 'PENDING');
+        const gmfMinor =
+          shouldRecordGmf && this.formGmfAmount.trim() !== ''
+            ? parseCopToMinor(this.formGmfAmount, false)
+            : 0;
+        const created = await this.bridge.createTransaction({
           accountId: this.formAccountId,
           type: this.formType,
           direction: this.formDirection,
@@ -1300,6 +1381,20 @@ export class TransactionsPage implements OnInit, OnDestroy {
           transactionAt,
           status: this.formStatus,
         });
+        if (shouldRecordGmf && gmfMinor > 0) {
+          const gmfCatId = this.categories().find((c) => c.id === 'exp-gmf-4x1000')?.id;
+          await this.bridge.createTransaction({
+            accountId: this.formAccountId,
+            type: 'EXPENSE',
+            direction: 'DEBIT',
+            amountMinor: gmfMinor,
+            categoryId: gmfCatId,
+            description: `4×1000 · ${this.formDescription.trim()}`,
+            reference: `GMF-${created.id.slice(0, 8)}`,
+            transactionAt,
+            status: this.formStatus,
+          });
+        }
       }
       this.initialFormSnapshot = this.formSnapshot();
       this.closedBySave = true;

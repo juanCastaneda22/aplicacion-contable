@@ -8,6 +8,7 @@ import {
   IonBadge,
   IonButton,
   IonButtons,
+  IonCheckbox,
   IonContent,
   IonFab,
   IonFabButton,
@@ -52,6 +53,7 @@ import {
   bankLabel,
   bankShortCode,
   bogotaStartOfDayUtc,
+  computeGmfMinor,
   formatAccountLabel,
   formatBogotaDate,
   formatCopInputMask,
@@ -73,6 +75,7 @@ import {
     IonTitle,
     IonButtons,
     IonButton,
+    IonCheckbox,
     IonIcon,
     IonContent,
     IonFab,
@@ -147,6 +150,9 @@ import {
                   <ion-label>
                     <h2 class="acc-title-row">
                       <span>{{ acc.name }}</span>
+                      @if (acc.gmfEnabled) {
+                        <ion-badge color="warning">4×1000</ion-badge>
+                      }
                       @if (acc.archived) {
                         <ion-badge color="medium">Archivada</ion-badge>
                       }
@@ -270,6 +276,13 @@ import {
                     [(ngModel)]="formCutoffDate"
                   ></ion-input>
                 </ion-item>
+                @if (formType === 'SAVINGS' || formType === 'DEPOSIT') {
+                  <ion-item lines="none">
+                    <ion-toggle [(ngModel)]="formGmfEnabled" justify="space-between">
+                      Aplica 4×1000 (GMF) en salidas
+                    </ion-toggle>
+                  </ion-item>
+                }
                 @if (formType === 'CREDIT_CARD') {
                   <ion-item>
                     <ion-input
@@ -353,6 +366,7 @@ import {
                     okText="Aceptar"
                     cancelText="Cancelar"
                     [(ngModel)]="payFromAccountId"
+                    (ngModelChange)="onPaySourceChange()"
                   >
                     @for (src of nonCardAccounts(); track src.id) {
                       <ion-select-option [value]="src.id">
@@ -370,9 +384,30 @@ import {
                     inputmode="numeric"
                     class="tabular-nums"
                     [ngModel]="payAmountInput"
-                    (ngModelChange)="payAmountInput = formatCopInputMask($event ?? '')"
+                    (ngModelChange)="onPayAmountInput($event)"
                   ></ion-input>
                 </ion-item>
+                @if (isPaySourceGmfEnabled()) {
+                  <ion-item lines="none">
+                    <ion-checkbox [(ngModel)]="payIncludeGmf" labelPlacement="end">
+                      Registrar 4×1000 (GMF) sugerido
+                    </ion-checkbox>
+                  </ion-item>
+                  @if (payIncludeGmf) {
+                    <ion-item>
+                      <span slot="start" class="currency-prefix">$</span>
+                      <ion-input
+                        label="Valor 4×1000 (editable, COP)"
+                        labelPlacement="stacked"
+                        type="text"
+                        inputmode="numeric"
+                        class="tabular-nums"
+                        [ngModel]="payGmfAmountInput"
+                        (ngModelChange)="onPayGmfAmountInput($event)"
+                      ></ion-input>
+                    </ion-item>
+                  }
+                }
                 <ion-item>
                   <ion-input
                     label="Fecha del pago"
@@ -529,10 +564,14 @@ export class AccountsPage implements OnInit, OnDestroy {
   formCutoffDate = toDateInputValue(Date.now());
   formBillingClosingDay: string | number = '';
   formPaymentDueDay: string | number = '';
+  formGmfEnabled = false;
 
   payFromAccountId = '';
   payAmountInput = '';
   payDate = toDateInputValue(Date.now());
+  payIncludeGmf = true;
+  payGmfAmountInput = '';
+  private payGmfManuallyEdited = false;
 
   readonly bankOptions: SheetPickerOption[] = [
     { value: 'NEQUI', label: 'Nequi', badgeText: 'N', color: '#db2777' },
@@ -666,6 +705,7 @@ export class AccountsPage implements OnInit, OnDestroy {
     this.formCutoffDate = toDateInputValue(Date.now());
     this.formBillingClosingDay = '';
     this.formPaymentDueDay = '';
+    this.formGmfEnabled = false;
     this.formError.set(null);
     this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
@@ -680,6 +720,7 @@ export class AccountsPage implements OnInit, OnDestroy {
     this.formCutoffDate = toDateInputValue(acc.cutoffDate);
     this.formBillingClosingDay = acc.billingClosingDay ?? '';
     this.formPaymentDueDay = acc.paymentDueDay ?? '';
+    this.formGmfEnabled = Boolean(acc.gmfEnabled);
     this.formError.set(null);
     this.initialFormSnapshot = this.formSnapshot();
     this.modalOpen.set(true);
@@ -700,12 +741,51 @@ export class AccountsPage implements OnInit, OnDestroy {
         : Math.max(0, card.currentBalanceMinor);
     this.setPayAmount(suggested);
     this.payDate = toDateInputValue(Date.now());
+    this.payIncludeGmf = Boolean(sources[0].gmfEnabled);
+    this.payGmfManuallyEdited = false;
+    this.syncPayGmfSuggestion();
     this.payError.set(null);
     this.payModalOpen.set(true);
   }
 
+  isPaySourceGmfEnabled(): boolean {
+    const src = this.accounts().find((a) => a.id === this.payFromAccountId);
+    return Boolean(src?.gmfEnabled);
+  }
+
+  onPaySourceChange(): void {
+    this.payIncludeGmf = this.isPaySourceGmfEnabled();
+    this.payGmfManuallyEdited = false;
+    this.syncPayGmfSuggestion();
+  }
+
+  onPayAmountInput(raw: string | null | undefined): void {
+    this.payAmountInput = formatCopInputMask(raw ?? '');
+    if (!this.payGmfManuallyEdited) {
+      this.syncPayGmfSuggestion();
+    }
+  }
+
+  onPayGmfAmountInput(raw: string | null | undefined): void {
+    this.payGmfManuallyEdited = true;
+    this.payGmfAmountInput = formatCopInputMask(raw ?? '');
+  }
+
+  private syncPayGmfSuggestion(): void {
+    try {
+      const minor = parseCopToMinor(this.payAmountInput || '0', false);
+      const gmf = computeGmfMinor(minor);
+      this.payGmfAmountInput = gmf > 0 ? formatCopInputMask(String(gmf / 100).replace('.', ',')) : '';
+    } catch {
+      this.payGmfAmountInput = '';
+    }
+  }
+
   setPayAmount(minor: number): void {
     this.payAmountInput = formatCopInputMask(String(Math.max(0, minor) / 100).replace('.', ','));
+    if (!this.payGmfManuallyEdited) {
+      this.syncPayGmfSuggestion();
+    }
   }
 
   async submitCardPayment(): Promise<void> {
@@ -717,16 +797,40 @@ export class AccountsPage implements OnInit, OnDestroy {
       if (!this.payFromAccountId) throw new Error('Selecciona la cuenta origen.');
       const amountMinor = parseCopToMinor(this.payAmountInput, false);
       if (amountMinor <= 0) throw new Error('Ingresa un monto válido mayor a cero.');
+      const txAt = bogotaStartOfDayUtc(this.payDate) + 12 * 3600 * 1000;
+      const shouldRecordGmf = this.isPaySourceGmfEnabled() && this.payIncludeGmf;
+      const gmfMinor = shouldRecordGmf && this.payGmfAmountInput.trim() !== ''
+        ? parseCopToMinor(this.payGmfAmountInput, false)
+        : 0;
       await this.bridge.recordCreditCardPayment({
         fromAccountId: this.payFromAccountId,
         toCardAccountId: card.id,
         amountMinor,
-        transactionAt: bogotaStartOfDayUtc(this.payDate) + 12 * 3600 * 1000,
+        transactionAt: txAt,
         description: `Pago ${card.name}`,
       });
+      if (shouldRecordGmf && gmfMinor > 0) {
+        const cats = await this.bridge.getCategories();
+        const gmfCat = cats.find((c) => c.id === 'exp-gmf-4x1000')?.id;
+        await this.bridge.createTransaction({
+          accountId: this.payFromAccountId,
+          type: 'EXPENSE',
+          direction: 'DEBIT',
+          amountMinor: gmfMinor,
+          categoryId: gmfCat,
+          description: `4×1000 · Pago ${card.name}`,
+          reference: `GMF-TC-${card.id.slice(0, 8)}`,
+          transactionAt: txAt,
+          status: 'CONFIRMED',
+        });
+      }
       this.payModalOpen.set(false);
       await this.loadAccounts();
-      await this.showToast('Pago registrado como transferencia propia');
+      await this.showToast(
+        shouldRecordGmf && gmfMinor > 0
+          ? 'Pago y 4×1000 registrados'
+          : 'Pago registrado como transferencia propia',
+      );
     } catch (err) {
       this.payError.set(err instanceof Error ? err.message : 'No se pudo registrar el pago');
     } finally {
@@ -789,6 +893,8 @@ export class AccountsPage implements OnInit, OnDestroy {
         throw new Error('El día límite de pago debe estar entre 1 y 31.');
       }
 
+      const supportsGmf = this.formType === 'SAVINGS' || this.formType === 'DEPOSIT';
+      const gmfEnabled = supportsGmf ? this.formGmfEnabled : false;
       const id = this.editingId();
       if (id) {
         await this.bridge.updateAccount({
@@ -800,6 +906,7 @@ export class AccountsPage implements OnInit, OnDestroy {
           cutoffDate,
           billingClosingDay,
           paymentDueDay,
+          gmfEnabled,
         });
       } else {
         await this.bridge.createAccount({
@@ -810,6 +917,7 @@ export class AccountsPage implements OnInit, OnDestroy {
           cutoffDate,
           billingClosingDay,
           paymentDueDay,
+          gmfEnabled,
         });
       }
       this.initialFormSnapshot = this.formSnapshot();
@@ -861,6 +969,7 @@ export class AccountsPage implements OnInit, OnDestroy {
       cutoffDate: this.formCutoffDate,
       billingClosingDay: this.formBillingClosingDay,
       paymentDueDay: this.formPaymentDueDay,
+      gmfEnabled: this.formGmfEnabled,
     });
   }
 

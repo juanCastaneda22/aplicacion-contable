@@ -46,4 +46,7 @@ data class AccountEntity(
     /** Credit-card payment due day of month (1..31), null when not configured. */
     @ColumnInfo(name = "payment_due_day")
     val paymentDueDay: Int? = null,
+    /** Whether 4x1000 (GMF) tax applies to outgoing movements from this bank/deposit account. */
+    @ColumnInfo(name = "gmf_enabled", defaultValue = "0")
+    val gmfEnabled: Boolean = false,
 )

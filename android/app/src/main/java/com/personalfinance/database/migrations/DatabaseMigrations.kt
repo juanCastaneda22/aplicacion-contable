@@ -73,10 +73,23 @@ object DatabaseMigrations {
         }
     }
 
+    /** Adds per-account 4x1000 (GMF) flag and seeds the system GMF expense category (non destructive). */
+    val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `accounts` ADD COLUMN `gmf_enabled` INTEGER NOT NULL DEFAULT 0")
+            val now = System.currentTimeMillis()
+            db.execSQL(
+                "INSERT OR IGNORE INTO `categories` (`id`, `name`, `type`, `icon`, `color`, `is_system`, `created_at`, `updated_at`) VALUES (?, ?, 'EXPENSE', ?, ?, 1, ?, ?)",
+                arrayOf("exp-gmf-4x1000", "Impuestos / 4x1000", "receipt-outline", "#d97706", now, now),
+            )
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
         MIGRATION_3_4,
         MIGRATION_4_5,
+        MIGRATION_5_6,
     )
 }

@@ -181,6 +181,9 @@ object BackupDatabaseCodec {
                     if (!acc.has("paymentDueDay")) {
                         acc.put("paymentDueDay", JSONObject.NULL)
                     }
+                    if (!acc.has("gmfEnabled")) {
+                        acc.put("gmfEnabled", false)
+                    }
                 }
             }
             if (!normalized.has("pendingNotificationEvents")) {
@@ -244,7 +247,8 @@ object BackupDatabaseCodec {
                     .put("createdAt", a.createdAt)
                     .put("updatedAt", a.updatedAt)
                     .put("billingClosingDay", a.billingClosingDay ?: JSONObject.NULL)
-                    .put("paymentDueDay", a.paymentDueDay ?: JSONObject.NULL),
+                    .put("paymentDueDay", a.paymentDueDay ?: JSONObject.NULL)
+                    .put("gmfEnabled", a.gmfEnabled),
             )
         }
     }
@@ -264,6 +268,7 @@ object BackupDatabaseCodec {
             updatedAt = o.getLong("updatedAt"),
             billingClosingDay = o.optNullableInt("billingClosingDay")?.takeIf { it in 1..31 },
             paymentDueDay = o.optNullableInt("paymentDueDay")?.takeIf { it in 1..31 },
+            gmfEnabled = o.optBoolean("gmfEnabled", false),
         )
     }
 

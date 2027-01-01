@@ -635,6 +635,7 @@ class FinanceBridgePlugin : Plugin() {
                 currency = call.getString("currency") ?: "COP",
                 billingClosingDay = call.getInt("billingClosingDay"),
                 paymentDueDay = call.getInt("paymentDueDay"),
+                gmfEnabled = call.getBoolean("gmfEnabled", false) ?: false,
             )
             repository.createAccount(input).toJsObject()
         }
@@ -653,6 +654,7 @@ class FinanceBridgePlugin : Plugin() {
                 archived = call.getBoolean("archived"),
                 billingClosingDay = call.getInt("billingClosingDay"),
                 paymentDueDay = call.getInt("paymentDueDay"),
+                gmfEnabled = call.getBoolean("gmfEnabled"),
             )
             repository.updateAccount(input).toJsObject()
         }
@@ -1341,6 +1343,7 @@ class FinanceBridgePlugin : Plugin() {
             .put("archived", archived)
             .put("billingClosingDay", billingClosingDay ?: org.json.JSONObject.NULL)
             .put("paymentDueDay", paymentDueDay ?: org.json.JSONObject.NULL)
+            .put("gmfEnabled", gmfEnabled)
             .put("statementBalanceMinor", statementBalanceMinor ?: org.json.JSONObject.NULL)
             .put("statementCycleStartUtcMillis", statementCycleStartUtcMillis ?: org.json.JSONObject.NULL)
             .put("statementCycleEndUtcMillis", statementCycleEndUtcMillis ?: org.json.JSONObject.NULL)

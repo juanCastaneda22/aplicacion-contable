@@ -161,6 +161,7 @@ const DEFAULT_CATEGORIES: Category[] = [
   { id: 'exp-entretenimiento', name: 'Entretenimiento', type: 'EXPENSE', icon: 'game-controller-outline', color: '#c026d3', isSystem: true },
   { id: 'exp-suscripciones', name: 'Suscripciones', type: 'EXPENSE', icon: 'repeat-outline', color: '#4f46e5', isSystem: true },
   { id: 'exp-compras', name: 'Compras', type: 'EXPENSE', icon: 'bag-handle-outline', color: '#be185d', isSystem: true },
+  { id: 'exp-gmf-4x1000', name: 'Impuestos / 4x1000', type: 'EXPENSE', icon: 'receipt-outline', color: '#d97706', isSystem: true },
   { id: 'exp-otros', name: 'Otros gastos', type: 'EXPENSE', icon: 'ellipsis-horizontal-circle-outline', color: '#64748b', isSystem: true },
 ];
 
@@ -559,6 +560,7 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
 
   async createAccount(input: CreateAccount): Promise<Account> {
     const isCc = input.type === 'CREDIT_CARD';
+    const supportsGmf = input.type === 'SAVINGS' || input.type === 'DEPOSIT';
     const acc: Account = {
       id: makeId(),
       bankCode: input.bankCode,
@@ -571,6 +573,7 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
       archived: false,
       billingClosingDay: isCc ? (input.billingClosingDay ?? null) : null,
       paymentDueDay: isCc ? (input.paymentDueDay ?? null) : null,
+      gmfEnabled: supportsGmf ? Boolean(input.gmfEnabled) : false,
       statementBalanceMinor: null,
       statementCycleStartUtcMillis: null,
       statementCycleEndUtcMillis: null,
@@ -586,6 +589,7 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
     const current = this.accounts[idx];
     const nextType = input.type ?? current.type;
     const isCc = nextType === 'CREDIT_CARD';
+    const supportsGmf = nextType === 'SAVINGS' || nextType === 'DEPOSIT';
     const updated: Account = {
       ...current,
       bankCode: input.bankCode ?? current.bankCode,
@@ -601,6 +605,9 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
       paymentDueDay: isCc
         ? (input.paymentDueDay !== undefined ? input.paymentDueDay : (current.paymentDueDay ?? null))
         : null,
+      gmfEnabled: supportsGmf
+        ? (input.gmfEnabled !== undefined ? Boolean(input.gmfEnabled) : Boolean(current.gmfEnabled))
+        : false,
     };
     this.accounts[idx] = updated;
     this.notifyListeners('transactionsChanged', {});

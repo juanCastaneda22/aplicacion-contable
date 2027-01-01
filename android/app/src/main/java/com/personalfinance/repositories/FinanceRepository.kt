@@ -22,6 +22,7 @@ data class AccountRecord(
     val archived: Boolean = false,
     val billingClosingDay: Int? = null,
     val paymentDueDay: Int? = null,
+    val gmfEnabled: Boolean = false,
     val statementBalanceMinor: Long? = null,
     val statementCycleStartUtcMillis: Long? = null,
     val statementCycleEndUtcMillis: Long? = null,
@@ -36,6 +37,7 @@ data class CreateAccountInput(
     val currency: String = "COP",
     val billingClosingDay: Int? = null,
     val paymentDueDay: Int? = null,
+    val gmfEnabled: Boolean = false,
 )
 
 data class UpdateAccountInput(
@@ -48,6 +50,7 @@ data class UpdateAccountInput(
     val archived: Boolean? = null,
     val billingClosingDay: Int? = null,
     val paymentDueDay: Int? = null,
+    val gmfEnabled: Boolean? = null,
 )
 
 data class CategoryRecord(
@@ -319,6 +322,7 @@ class InMemoryFinanceRepository(
             archived = false,
             billingClosingDay = if (input.type == AccountType.CREDIT_CARD) input.billingClosingDay else null,
             paymentDueDay = if (input.type == AccountType.CREDIT_CARD) input.paymentDueDay else null,
+            gmfEnabled = if (input.type == AccountType.SAVINGS || input.type == AccountType.DEPOSIT) input.gmfEnabled else false,
         )
         accounts[record.id] = record
         return record
@@ -351,6 +355,11 @@ class InMemoryFinanceRepository(
                 input.paymentDueDay ?: existing.paymentDueDay
             } else {
                 null
+            },
+            gmfEnabled = if (nextType == AccountType.SAVINGS || nextType == AccountType.DEPOSIT) {
+                input.gmfEnabled ?: existing.gmfEnabled
+            } else {
+                false
             },
         )
         accounts[updated.id] = updated

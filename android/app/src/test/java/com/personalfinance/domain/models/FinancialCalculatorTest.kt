@@ -359,4 +359,13 @@ class FinancialCalculatorTest {
         assertNull(summary.creditCardProgressPercent)
         assertFalse(summary.creditCardExceeded)
     }
+
+    @Test
+    fun `computes 4x1000 GMF tax in integer centavos with half-up rounding`() {
+        assertEquals(0L, FinancialCalculator.computeGmfMinor(0L))
+        assertEquals(0L, FinancialCalculator.computeGmfMinor(-100_000L))
+        assertEquals(40_000L, FinancialCalculator.computeGmfMinor(10_000_000L)) // $100.000 -> $400
+        assertEquals(100_000L, FinancialCalculator.computeGmfMinor(25_000_000L)) // $250.000 -> $1.000
+        assertEquals(1L, FinancialCalculator.computeGmfMinor(125L)) // 1.25 * 0.4% = 0.50 -> 1
+    }
 }

@@ -440,6 +440,14 @@ object FinancialCalculator {
         else -> code
     }
 
+    /**
+     * Exact integer half-up calculation for Colombia's 4x1000 (GMF, 0.4%) tax in minor units (centavos COP).
+     */
+    fun computeGmfMinor(amountMinor: Long): Long {
+        if (amountMinor <= 0L) return 0L
+        return (amountMinor * 4L + 500L) / 1000L
+    }
+
     const val GROSS_INCOME_THRESHOLD_UVT: Int = 1_400
 
     /**

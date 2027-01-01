@@ -35,7 +35,7 @@ describe('CategoriesPage', () => {
     const component = fixture.componentInstance;
     await component.ngOnInit();
 
-    expect(component.categories()).toHaveLength(10); // 10 seeded expense categories
+    expect(component.categories()).toHaveLength(11); // 11 seeded expense categories (incl. Impuestos / 4x1000)
 
     await component.onTypeChange('INCOME');
     expect(component.categories()).toHaveLength(6); // 6 seeded income categories
@@ -47,7 +47,7 @@ describe('CategoriesPage', () => {
     component.formColor = '#15803d';
     await component.saveCategory();
 
-    expect(component.categories()).toHaveLength(11);
+    expect(component.categories()).toHaveLength(12);
     const created = component.categories().find((c) => c.name === 'Mascotas')!;
     expect(created).toBeDefined();
 
@@ -58,6 +58,6 @@ describe('CategoriesPage', () => {
     deleteBtn?.handler?.();
     await fixture.whenStable();
     await component.loadCategories();
-    expect(component.categories()).toHaveLength(10);
+    expect(component.categories()).toHaveLength(11);
   });
 });

@@ -63,7 +63,7 @@ abstract class FinanceDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "personal_finance_encrypted.db"
-        const val SCHEMA_VERSION = 5
+        const val SCHEMA_VERSION = 6
 
         @Volatile
         private var instance: FinanceDatabase? = null
@@ -122,6 +122,7 @@ abstract class FinanceDatabase : RoomDatabase() {
                     Triple("exp-entretenimiento", "Entretenimiento", "game-controller-outline") to "#c026d3",
                     Triple("exp-suscripciones", "Suscripciones", "repeat-outline") to "#4f46e5",
                     Triple("exp-compras", "Compras", "bag-handle-outline") to "#be185d",
+                    Triple("exp-gmf-4x1000", "Impuestos / 4x1000", "receipt-outline") to "#d97706",
                     Triple("exp-otros", "Otros gastos", "ellipsis-horizontal-circle-outline") to "#64748b",
                 )
 

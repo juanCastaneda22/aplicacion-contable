@@ -52,6 +52,7 @@ class RoomFinanceRepository(
 
         val now = clockUtcMillis()
         val isCc = input.type == AccountType.CREDIT_CARD
+        val supportsGmf = input.type == AccountType.SAVINGS || input.type == AccountType.DEPOSIT
         val entity = AccountEntity(
             id = UUID.randomUUID().toString(),
             bankCode = bankCode,
@@ -65,6 +66,7 @@ class RoomFinanceRepository(
             updatedAt = now,
             billingClosingDay = if (isCc) input.billingClosingDay else null,
             paymentDueDay = if (isCc) input.paymentDueDay else null,
+            gmfEnabled = if (supportsGmf) input.gmfEnabled else false,
         )
         database.accountDao().insert(entity)
         return attachCreditCardCycleIfNeeded(entity.toRecord(entity.initialBalanceMinor), now)
@@ -82,6 +84,7 @@ class RoomFinanceRepository(
         }
         val nextType = input.type?.name ?: existing.productType
         val isCc = nextType == AccountType.CREDIT_CARD.name
+        val supportsGmf = nextType == AccountType.SAVINGS.name || nextType == AccountType.DEPOSIT.name
         val now = clockUtcMillis()
         val updated = existing.copy(
             bankCode = input.bankCode?.trim()?.uppercase() ?: existing.bankCode,
@@ -94,6 +97,7 @@ class RoomFinanceRepository(
             updatedAt = now,
             billingClosingDay = if (isCc) (input.billingClosingDay ?: existing.billingClosingDay) else null,
             paymentDueDay = if (isCc) (input.paymentDueDay ?: existing.paymentDueDay) else null,
+            gmfEnabled = if (supportsGmf) (input.gmfEnabled ?: existing.gmfEnabled) else false,
         )
         database.accountDao().update(updated)
         val totals = database.transactionDao().sumConfirmedForSingleAccountAfterCutoff(updated.id)
@@ -471,6 +475,7 @@ class RoomFinanceRepository(
             archived = status == STATUS_ARCHIVED,
             billingClosingDay = billingClosingDay,
             paymentDueDay = paymentDueDay,
+            gmfEnabled = gmfEnabled,
         )
 
     private fun CategoryEntity.toRecord(): CategoryRecord =

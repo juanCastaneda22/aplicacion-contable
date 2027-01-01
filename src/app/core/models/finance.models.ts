@@ -177,6 +177,7 @@ export interface Account {
   archived: boolean;
   billingClosingDay?: number | null;
   paymentDueDay?: number | null;
+  gmfEnabled?: boolean;
   statementBalanceMinor?: number | null;
   statementCycleStartUtcMillis?: number | null;
   statementCycleEndUtcMillis?: number | null;
@@ -191,6 +192,7 @@ export interface CreateAccount {
   currency?: 'COP';
   billingClosingDay?: number | null;
   paymentDueDay?: number | null;
+  gmfEnabled?: boolean;
 }
 
 export interface UpdateAccount {
@@ -203,6 +205,7 @@ export interface UpdateAccount {
   archived?: boolean;
   billingClosingDay?: number | null;
   paymentDueDay?: number | null;
+  gmfEnabled?: boolean;
 }
 
 export interface Category {

@@ -7,6 +7,7 @@ import {
   bogotaEndOfDayUtc,
   bogotaStartOfDayUtc,
   cleanTransactionTitle,
+  computeGmfMinor,
   formatAccountLabel,
   formatCompactCop,
   formatCopInputMask,
@@ -92,5 +93,13 @@ describe('format.utils', () => {
     expect(pipe.transform(0, 'movimiento', 'movimientos')).toBe('Sin movimientos');
     expect(pipe.transform(1, 'movimiento', 'movimientos')).toBe('1 movimiento');
     expect(pipe.transform(6, 'movimiento', 'movimientos')).toBe('6 movimientos');
+  });
+
+  it('computes 4x1000 (GMF) tax in integer centavos with half-up rounding', () => {
+    expect(computeGmfMinor(0)).toBe(0);
+    expect(computeGmfMinor(-100_000)).toBe(0);
+    expect(computeGmfMinor(10_000_000)).toBe(40_000); // $100.000 -> $400
+    expect(computeGmfMinor(25_000_000)).toBe(100_000); // $250.000 -> $1.000
+    expect(computeGmfMinor(125)).toBe(1); // 1.25 -> 0.50 rounds up to 1
   });
 });

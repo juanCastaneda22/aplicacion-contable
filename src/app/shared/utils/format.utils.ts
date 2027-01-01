@@ -1,6 +1,15 @@
 import { BankCode, AccountType, TransactionStatus, TransactionType } from '../../core/models/finance.models';
 
 /**
+ * Exact integer half-up calculation for Colombia's 4x1000 (GMF, 0.4%) tax in minor units (centavos COP).
+ */
+export function computeGmfMinor(amountMinor: number): number {
+  const safe = Math.trunc(amountMinor);
+  if (safe <= 0) return 0;
+  return Math.floor((safe * 4 + 500) / 1000);
+}
+
+/**
  * Formats integer centavos (minor units) as Colombian Pesos (COP).
  * Example: 8500000 -> "$85.000", -500000 -> "-$5.000"
  */
