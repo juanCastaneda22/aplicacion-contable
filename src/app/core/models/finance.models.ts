@@ -476,3 +476,27 @@ export interface ReconciliationRecord {
   notes: string | null;
   createdAt: number;
 }
+
+export type LocalAiModelState = 'NOT_INSTALLED' | 'DOWNLOADING' | 'READY' | 'ERROR';
+
+export interface LocalAiStatus {
+  aiEnabled: boolean;
+  autoConfirmClearMovements: boolean;
+  confidenceThreshold: number;
+  wifiOnlyDownload: boolean;
+  modelState: LocalAiModelState;
+  modelFileName: string;
+  modelFileSizeBytes: number;
+  approxSizeMb: number;
+  downloadProgress: number;
+  hasSha256: boolean;
+  lastError: string | null;
+  cancelled?: boolean;
+}
+
+export interface UpdateLocalAiSettingsInput {
+  aiEnabled?: boolean;
+  autoConfirmClearMovements?: boolean;
+  confidenceThreshold?: number;
+  wifiOnlyDownload?: boolean;
+}

@@ -42,6 +42,16 @@
 # --- AndroidX Biometric ---
 -keep class androidx.biometric.** { *; }
 
+# --- AndroidX WorkManager ---
+-keep class * extends androidx.work.ListenableWorker { *; }
+-keep class androidx.work.** { *; }
+
+# --- Local AI Engine (llamacpp-kotlin / Qwen3-1.7B GGUF) ---
+-keep class io.github.ljcamargo.** { *; }
+-keep class com.arm.** { *; }
+-dontwarn io.github.ljcamargo.**
+-keep class com.personalfinance.ai.** { *; }
+
 # --- Android Notification Listener & BroadcastReceiver ---
 -keep class com.personalfinance.notifications.BankNotificationListenerService { *; }
 -keep class com.personalfinance.notifications.AssistedMovementReplyReceiver { *; }

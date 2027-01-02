@@ -2,8 +2,8 @@ ext {
     minSdkVersion = 26
     compileSdkVersion = 35
     targetSdkVersion = 35
-    kotlinVersion = '2.0.21'
-    kspVersion = '2.0.21-1.0.28'
+    kotlinVersion = '2.2.20'
+    kspVersion = '2.2.20-2.0.4'
     roomVersion = '2.6.1'
     sqlcipherVersion = '4.6.1'
     sqliteKtxVersion = '2.4.0'

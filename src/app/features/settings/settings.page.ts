@@ -60,6 +60,7 @@ import {
   AppSecuritySettings,
   Category,
   ClassificationRule,
+  LocalAiStatus,
   RuleMatchType,
 } from '../../core/models/finance.models';
 import { FinanceBridgeService } from '../../core/services/finance-bridge.service';
@@ -229,6 +230,126 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
                   }
                 </p>
               </ion-label>
+            </ion-item>
+          </ion-list>
+        </div>
+
+        <div class="section-label">IA Local (Qwen3-1.7B — Offline)</div>
+        <div class="grouped-card" data-testid="local-ai-card">
+          <ion-list lines="full">
+            <ion-item>
+              <div class="tool-icon indigo" slot="start">
+                <ion-icon name="flash-outline"></ion-icon>
+              </div>
+              <ion-label>
+                <h2>Modelo local Qwen3-1.7B (Q4_K_M)</h2>
+                <p>
+                  @switch (localAiStatus()?.modelState) {
+                    @case ('READY') {
+                      Listo · {{ formatModelSizeMb(localAiStatus()?.modelFileSizeBytes ?? 0) }} · Apache 2.0 (100 % offline)
+                    }
+                    @case ('DOWNLOADING') {
+                      Descargando... {{ localAiStatus()?.downloadProgress ?? 0 }} %
+                    }
+                    @case ('ERROR') {
+                      Error: {{ localAiStatus()?.lastError || 'Verifica tu conexión o el archivo.' }}
+                    }
+                    @default {
+                      No descargado (~{{ localAiStatus()?.approxSizeMb ?? 1060 }} MB · Apache 2.0 gratis)
+                    }
+                  }
+                </p>
+              </ion-label>
+              <ion-badge
+                slot="end"
+                [color]="localAiStatus()?.modelState === 'READY' ? 'success' : localAiStatus()?.modelState === 'ERROR' ? 'danger' : 'medium'"
+              >
+                @switch (localAiStatus()?.modelState) {
+                  @case ('READY') { Listo }
+                  @case ('DOWNLOADING') { {{ localAiStatus()?.downloadProgress ?? 0 }}% }
+                  @case ('ERROR') { Error }
+                  @default { Inactivo }
+                }
+              </ion-badge>
+            </ion-item>
+
+            <ion-item lines="full">
+              <div class="local-ai-actions">
+                @if (localAiStatus()?.modelState === 'DOWNLOADING') {
+                  <ion-button
+                    size="small"
+                    fill="outline"
+                    color="danger"
+                    (click)="onCancelLocalAiDownload()"
+                    data-testid="local-ai-cancel-btn"
+                  >
+                    Cancelar descarga
+                  </ion-button>
+                } @else if (localAiStatus()?.modelState === 'READY') {
+                  <ion-button
+                    size="small"
+                    fill="outline"
+                    (click)="onImportLocalAiModel()"
+                    data-testid="local-ai-import-btn"
+                  >
+                    Reemplazar .gguf
+                  </ion-button>
+                  <ion-button
+                    size="small"
+                    fill="outline"
+                    color="danger"
+                    (click)="onDeleteLocalAiModel()"
+                    data-testid="local-ai-delete-btn"
+                  >
+                    Eliminar
+                  </ion-button>
+                } @else {
+                  <ion-button
+                    size="small"
+                    (click)="onDownloadLocalAiModel()"
+                    data-testid="local-ai-download-btn"
+                  >
+                    Descargar (Wi-Fi)
+                  </ion-button>
+                  <ion-button
+                    size="small"
+                    fill="outline"
+                    (click)="onImportLocalAiModel()"
+                    data-testid="local-ai-import-btn"
+                  >
+                    Importar .gguf
+                  </ion-button>
+                }
+              </div>
+            </ion-item>
+
+            <ion-item>
+              <ion-label class="ion-text-wrap">
+                <h2>Analizar notificaciones ambiguas con IA</h2>
+                <p>Usa Qwen3-1.7B solo cuando el parser no pueda decidir si es ingreso o gasto</p>
+              </ion-label>
+              <ion-toggle
+                slot="end"
+                [disabled]="localAiStatus()?.modelState !== 'READY'"
+                [checked]="localAiStatus()?.aiEnabled ?? false"
+                (ionChange)="onToggleLocalAiEnabled($event.detail.checked)"
+                data-testid="local-ai-enabled-toggle"
+              ></ion-toggle>
+            </ion-item>
+
+            <ion-item lines="none">
+              <ion-label class="ion-text-wrap">
+                <h2>Registrar automáticamente si es claro</h2>
+                <p>
+                  Sin borrador previo cuando monto, cuenta y dirección están verificados. Incluye notificación con botón Deshacer. Transferencias propias y duplicados siempre preguntan.
+                </p>
+              </ion-label>
+              <ion-toggle
+                slot="end"
+                [checked]="localAiStatus()?.autoConfirmClearMovements ?? false"
+                (ionChange)="onToggleAutoConfirmClear($event.detail.checked)"
+                data-testid="local-ai-auto-confirm-toggle"
+              ></ion-toggle>
             </ion-item>
           </ion-list>
         </div>
@@ -616,6 +737,12 @@ import { formatBogotaDateTime, priorityLabel } from '../../shared/utils/format.u
         color: #d97706;
         flex-shrink: 0;
       }
+      .local-ai-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 4px 0;
+      }
     `,
   ],
 })
@@ -630,6 +757,7 @@ export class SettingsPage implements OnInit, OnDestroy {
   readonly categories = signal<Category[]>([]);
   readonly openPendingCount = signal<number>(0);
   readonly securitySettings = signal<AppSecuritySettings | null>(null);
+  readonly localAiStatus = signal<LocalAiStatus | null>(null);
   readonly formatBogotaDateTime = formatBogotaDateTime;
   readonly priorityLabel = priorityLabel;
   readonly backupModalOpen = signal<boolean>(false);
@@ -967,18 +1095,89 @@ export class SettingsPage implements OnInit, OnDestroy {
     this.securitySettings.set(updated);
   }
 
+  formatModelSizeMb(bytes: number): string {
+    if (!bytes || bytes <= 0) return '0 MB';
+    return `${Math.round(bytes / (1024 * 1024))} MB`;
+  }
+
+  async onDownloadLocalAiModel(): Promise<void> {
+    try {
+      const updated = await this.bridge.downloadLocalAiModel(true);
+      this.localAiStatus.set(updated);
+    } catch (err) {
+      const toast = await this.toastCtrl.create({
+        message: err instanceof Error ? err.message : 'No se pudo iniciar la descarga',
+        duration: 2800,
+        color: 'danger',
+      });
+      await toast.present();
+    }
+  }
+
+  async onCancelLocalAiDownload(): Promise<void> {
+    const updated = await this.bridge.cancelLocalAiDownload();
+    this.localAiStatus.set(updated);
+  }
+
+  async onImportLocalAiModel(): Promise<void> {
+    try {
+      const updated = await this.bridge.importLocalAiModel();
+      this.localAiStatus.set(updated);
+    } catch (err) {
+      const toast = await this.toastCtrl.create({
+        message: err instanceof Error ? err.message : 'No se pudo importar el modelo',
+        duration: 2800,
+        color: 'danger',
+      });
+      await toast.present();
+    }
+  }
+
+  async onDeleteLocalAiModel(): Promise<void> {
+    const alert = await this.alertCtrl.create({
+      header: 'Eliminar modelo local',
+      message: 'Se borrará Qwen3-1.7B-Q4_K_M.gguf del almacenamiento interno para liberar espacio.',
+      buttons: [
+        { text: 'Cancelar', role: 'cancel' },
+        {
+          text: 'Eliminar',
+          role: 'destructive',
+          handler: async () => {
+            const updated = await this.bridge.deleteLocalAiModel();
+            this.localAiStatus.set(updated);
+          },
+        },
+      ],
+    });
+    await alert.present();
+  }
+
+  async onToggleLocalAiEnabled(enabled: boolean): Promise<void> {
+    const updated = await this.bridge.updateLocalAiSettings({ aiEnabled: enabled });
+    this.localAiStatus.set(updated);
+  }
+
+  async onToggleAutoConfirmClear(enabled: boolean): Promise<void> {
+    const updated = await this.bridge.updateLocalAiSettings({ autoConfirmClearMovements: enabled });
+    this.localAiStatus.set(updated);
+  }
+
   private async loadData(): Promise<void> {
-    const [rules, categories, pendingCount, sec] = await Promise.all([
+    const [rules, categories, pendingCount, sec, ai] = await Promise.all([
       this.bridge.getClassificationRules(),
       this.bridge.getCategories(),
       this.bridge.getOpenPendingCount(),
       this.bridge.getAppSecuritySettings().catch(() => null),
+      this.bridge.getLocalAiStatus().catch(() => null),
     ]);
     this.rules.set(rules);
     this.categories.set(categories);
     this.openPendingCount.set(pendingCount);
     if (sec) {
       this.securitySettings.set(sec);
+    }
+    if (ai) {
+      this.localAiStatus.set(ai);
     }
   }
 }

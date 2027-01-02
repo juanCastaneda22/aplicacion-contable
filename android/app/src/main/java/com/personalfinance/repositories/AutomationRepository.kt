@@ -1487,6 +1487,228 @@ class AutomationRepository(
         }
     }
 
+    /**
+     * Resolves a pending event directly into a CONFIRMED transaction after passing
+     * [com.personalfinance.ai.AiExtractionGuardrails] (or deterministic auto-confirm).
+     * Never throws on duplicate sources; returns null if already closed or invalid.
+     */
+    fun autoConfirmPendingEvent(
+        eventId: String,
+        accountId: String,
+        direction: TransactionDirection,
+        type: TransactionType,
+        amountMinor: Long,
+        description: String,
+        categoryId: String?,
+        reference: String?,
+        sourceType: String = "AI_NOTIFICATION",
+    ): PendingResolutionResult {
+        val existing = database.pendingNotificationEventDao().getById(eventId)
+            ?: return PendingResolutionResult.NotFoundOrClosed(eventId)
+        if (existing.status != "PENDING") {
+            return PendingResolutionResult.NotFoundOrClosed(eventId)
+        }
+        if (amountMinor <= 0L) {
+            return PendingResolutionResult.InvalidInput("El monto debe ser mayor a cero.")
+        }
+        val account = database.accountDao().getById(accountId)
+            ?: return PendingResolutionResult.InvalidInput("Cuenta no encontrada.")
+        val now = clockUtcMillis()
+        val txId = UUID.randomUUID().toString()
+        val cleanDesc = description.trim().ifBlank { existing.redactedSummary }.take(120)
+        val cleanRef = reference?.trim()?.takeIf { it.isNotEmpty() } ?: existing.reference
+        val resolvedCategoryId = categoryId ?: existing.suggestedCategoryId
+            ?: ClassificationEngine().classify(cleanDesc, getClassificationRules())
+        val payloadHash = Sha256Hasher.sha256Hex(
+            "$sourceType|${existing.bankCode}|${direction.name}|${type.name}|$amountMinor|" +
+                "$cleanDesc|${cleanRef.orEmpty()}|${existing.postedAtUtcMillis}|${existing.sourceIdentifier}",
+        )
+        val sourceIdentifier = "${existing.sourceIdentifier}#auto"
+
+        var updatedView: PendingNotificationEventView? = null
+        database.runInTransaction {
+            val latest = database.pendingNotificationEventDao().getById(eventId)
+            if (latest == null || latest.status != "PENDING") return@runInTransaction
+
+            database.transactionDao().insert(
+                TransactionEntity(
+                    id = txId,
+                    accountId = account.id,
+                    categoryId = resolvedCategoryId,
+                    direction = direction.name,
+                    type = type.name,
+                    amountMinor = amountMinor,
+                    currency = "COP",
+                    description = cleanDesc,
+                    reference = cleanRef,
+                    transactionAt = latest.postedAtUtcMillis,
+                    status = TransactionStatus.CONFIRMED.name,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            database.transactionSourceDao().insert(
+                TransactionSourceEntity(
+                    id = UUID.randomUUID().toString(),
+                    transactionId = txId,
+                    sourceType = sourceType,
+                    sourceIdentifier = sourceIdentifier,
+                    payloadHash = payloadHash,
+                    createdAt = now,
+                ),
+            )
+            val updated = latest.copy(
+                detectedDirection = direction.name,
+                detectedType = type.name,
+                detectedAmountMinor = amountMinor,
+                suggestedAccountId = account.id,
+                suggestedCategoryId = resolvedCategoryId,
+                redactedSummary = cleanDesc,
+                reference = cleanRef,
+                reason = "AUTO_CONFIRMED",
+                status = "RESOLVED",
+                resolvedTransactionId = txId,
+                updatedAt = now,
+            )
+            database.pendingNotificationEventDao().update(updated)
+            updatedView = updated.toView()
+        }
+        return updatedView?.let { PendingResolutionResult.Resolved(txId, it) }
+            ?: PendingResolutionResult.NotFoundOrClosed(eventId)
+    }
+
+    /**
+     * Reverts an auto-confirmed transaction when the user taps "Deshacer" on the
+     * informative notification, restoring balances atomically.
+     */
+    fun undoAutoConfirmedTransaction(transactionId: String): Boolean {
+        var undone = false
+        val now = clockUtcMillis()
+        database.runInTransaction {
+            val tx = database.transactionDao().getById(transactionId) ?: return@runInTransaction
+            if (tx.status == TransactionStatus.REVERSED.name) return@runInTransaction
+            database.transactionDao().update(
+                tx.copy(
+                    status = TransactionStatus.REVERSED.name,
+                    updatedAt = now,
+                ),
+            )
+            // Reopen linked pending event so user can correct or discard it manually if desired.
+            val linkedPending = database.pendingNotificationEventDao().getAll()
+                .firstOrNull { it.resolvedTransactionId == transactionId }
+            if (linkedPending != null) {
+                database.pendingNotificationEventDao().update(
+                    linkedPending.copy(
+                        status = "PENDING",
+                        reason = "UNDO_AUTO_CONFIRM",
+                        resolvedTransactionId = null,
+                        updatedAt = now,
+                    ),
+                )
+            }
+            undone = true
+        }
+        return undone
+    }
+
+    /**
+     * Updates a pending event with non-binding AI draft suggestions when guardrails
+     * require user confirmation before recording.
+     */
+    fun applyAiSuggestionsToPendingEvent(
+        eventId: String,
+        direction: TransactionDirection?,
+        type: TransactionType?,
+        amountMinor: Long?,
+        description: String?,
+        categoryId: String?,
+        reference: String?,
+        reason: String,
+    ): PendingNotificationEventView? {
+        val existing = database.pendingNotificationEventDao().getById(eventId) ?: return null
+        if (existing.status != "PENDING") return null
+        val updated = existing.copy(
+            detectedDirection = direction?.name ?: existing.detectedDirection,
+            detectedType = type?.name ?: existing.detectedType,
+            detectedAmountMinor = amountMinor ?: existing.detectedAmountMinor,
+            suggestedCategoryId = categoryId ?: existing.suggestedCategoryId,
+            redactedSummary = description?.trim()?.takeIf { it.isNotEmpty() }?.take(120) ?: existing.redactedSummary,
+            reference = reference?.trim()?.takeIf { it.isNotEmpty() } ?: existing.reference,
+            reason = reason,
+            updatedAt = clockUtcMillis(),
+        )
+        database.pendingNotificationEventDao().update(updated)
+        return updated.toView()
+    }
+
+    fun getPendingEventRawEntity(eventId: String): PendingNotificationEventEntity? =
+        database.pendingNotificationEventDao().getById(eventId)
+
+    fun getCategoryNames(): List<String> =
+        database.categoryDao().getAll().map { it.name }
+
+    fun findCategoryIdByHint(hint: String?, direction: TransactionDirection?): String? {
+        val cleanHint = hint?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        val expectedType = when (direction) {
+            TransactionDirection.CREDIT -> "INCOME"
+            TransactionDirection.DEBIT -> "EXPENSE"
+            null -> null
+        }
+        val candidates = database.categoryDao().getAll()
+            .filter { expectedType == null || it.type == expectedType }
+        return candidates.firstOrNull { it.name.lowercase() == cleanHint }?.id
+            ?: candidates.firstOrNull {
+                it.name.lowercase().contains(cleanHint) || cleanHint.contains(it.name.lowercase())
+            }?.id
+    }
+
+    fun resolveUniqueAccountIdForAi(bankCode: String, productHint: String?): String? {
+        if (bankCode.equals(GOOGLE_WALLET_BANK_CODE, ignoreCase = true)) {
+            val activeCards = database.accountDao().getAll()
+                .filter { it.status == "ACTIVE" && it.productType == AccountType.CREDIT_CARD.name }
+            return if (activeCards.size == 1) activeCards.first().id else null
+        }
+        return resolveTargetAccountId(activeAccountRecordsForBank(bankCode), productHint)
+    }
+
+    fun isPossibleSelfTransferForAi(
+        bankCode: String,
+        direction: TransactionDirection?,
+        amountMinor: Long?,
+        reference: String?,
+        targetAccountId: String?,
+        postedAtUtcMillis: Long,
+    ): Boolean {
+        val parsedBank = BankCode.fromCode(bankCode) ?: return false
+        return isPossibleSelfTransfer(
+            bankCode = parsedBank,
+            direction = direction,
+            amountMinor = amountMinor,
+            reference = reference,
+            targetAccountId = targetAccountId,
+            postedAtUtcMillis = postedAtUtcMillis,
+        )
+    }
+
+    fun isPossibleDuplicateForAi(
+        accountId: String,
+        amountMinor: Long,
+        direction: TransactionDirection,
+        postedAtUtcMillis: Long,
+    ): Boolean {
+        val windowMs = 15L * 60L * 1000L
+        return database.transactionDao().findByAccountInWindow(
+            accountId = accountId,
+            fromUtcMillis = postedAtUtcMillis - windowMs,
+            toUtcMillis = postedAtUtcMillis + windowMs,
+        ).any {
+            it.amountMinor == amountMinor &&
+                it.direction == direction.name &&
+                it.status != TransactionStatus.REVERSED.name &&
+                it.status != TransactionStatus.REJECTED.name
+        }
+    }
+
     companion object {
         const val GOOGLE_WALLET_BANK_CODE = "GOOGLE_WALLET"
         const val GOOGLE_WALLET_CROSS_SOURCE_WINDOW_MS = 300_000L

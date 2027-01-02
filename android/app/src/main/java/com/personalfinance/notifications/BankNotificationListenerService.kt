@@ -9,6 +9,8 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.personalfinance.ai.LocalAiConfig
+import com.personalfinance.ai.LocalAiNotificationWorker
 import com.personalfinance.bridge.FinanceBridgePlugin
 import com.personalfinance.database.FinanceDatabase
 import com.personalfinance.domain.deduplication.Sha256Hasher
@@ -73,10 +75,7 @@ class BankNotificationListenerService : NotificationListenerService() {
                         val outcome = automationRepo.ingestNotificationMovement(
                             movement = parsed.movement,
                             onPendingEventInserted = { pendingEvent ->
-                                AssistedNotificationManager.showPendingEventNotification(
-                                    applicationContext,
-                                    pendingEvent,
-                                )
+                                handleInsertedPendingEvent(pendingEvent, "${raw.title} ${raw.text}".trim())
                             },
                         )
                         val reason = when (outcome) {
@@ -101,10 +100,7 @@ class BankNotificationListenerService : NotificationListenerService() {
                             pending = parsed,
                         )
                         if (recorded is PendingEventRecordResult.Inserted) {
-                            AssistedNotificationManager.showPendingEventNotification(
-                                applicationContext,
-                                recorded.event,
-                            )
+                            handleInsertedPendingEvent(recorded.event, "${raw.title} ${raw.text}".trim())
                         }
                         diagnostics.recordEvent(
                             bankCode = bankCode,
@@ -278,10 +274,7 @@ class BankNotificationListenerService : NotificationListenerService() {
                     pending = result,
                 )
                 if (recorded is PendingEventRecordResult.Inserted) {
-                    AssistedNotificationManager.showPendingEventNotification(
-                        applicationContext,
-                        recorded.event,
-                    )
+                    handleInsertedPendingEvent(recorded.event, "${raw.title} ${raw.text}".trim())
                     FinanceBridgePlugin.notifyTransactionsChanged()
                 }
             }
@@ -305,10 +298,7 @@ class BankNotificationListenerService : NotificationListenerService() {
                     pending = result,
                 )
                 if (recorded is PendingEventRecordResult.Inserted) {
-                    AssistedNotificationManager.showPendingEventNotification(
-                        applicationContext,
-                        recorded.event,
-                    )
+                    handleInsertedPendingEvent(recorded.event, "${raw.title} ${raw.text}".trim())
                     FinanceBridgePlugin.notifyTransactionsChanged()
                 }
                 diagnostics.recordEvent(
@@ -344,14 +334,82 @@ class BankNotificationListenerService : NotificationListenerService() {
                     pending = pending,
                 )
                 if (recorded is PendingEventRecordResult.Inserted) {
-                    AssistedNotificationManager.showPendingEventNotification(
-                        applicationContext,
-                        recorded.event,
-                    )
+                    handleInsertedPendingEvent(recorded.event, "${raw.title} ${raw.text}".trim())
                     FinanceBridgePlugin.notifyTransactionsChanged()
                 }
             }
         }
+    }
+
+    /**
+     * Routes a newly captured pending notification event through the smart auto-register policy:
+     * 1) If auto-confirm is ON and deterministic fields are completely clear (no missing fields,
+     *    not possible self-transfer, not duplicate), register immediately as CONFIRMED with an
+     *    informative "Deshacer" notification (0 LLM overhead).
+     * 2) Otherwise, if local Qwen3-1.7B AI is READY and enabled, enqueue [LocalAiNotificationWorker]
+     *    so it analyzes the notification BEFORE showing any prompt to the user.
+     * 3) Otherwise, show the standard assisted pending notification.
+     */
+    private fun handleInsertedPendingEvent(
+        event: com.personalfinance.repositories.PendingNotificationEventView,
+        rawText: String,
+    ) {
+        val autoConfirmEnabled = LocalAiConfig.isAutoConfirmEnabled(applicationContext)
+        val isDeterministicallyClear = event.missingFields.isEmpty() &&
+            event.detectedAmountMinor != null &&
+            event.detectedAmountMinor > 0L &&
+            !event.suggestedAccountId.isNullOrBlank() &&
+            (event.detectedDirection == "CREDIT" || event.detectedDirection == "DEBIT") &&
+            event.detectedType != "TRANSFER" &&
+            !event.isPossibleSelfTransfer &&
+            event.reason != "POSSIBLE_DUPLICATE" &&
+            event.reason != "POSSIBLE_TRANSFER"
+
+        if (autoConfirmEnabled && isDeterministicallyClear) {
+            val dir = com.personalfinance.repositories.TransactionDirection.valueOf(event.detectedDirection!!)
+            val type = event.detectedType?.let {
+                runCatching { com.personalfinance.repositories.TransactionType.valueOf(it) }.getOrNull()
+            } ?: if (dir == com.personalfinance.repositories.TransactionDirection.CREDIT) {
+                com.personalfinance.repositories.TransactionType.INCOME
+            } else {
+                com.personalfinance.repositories.TransactionType.EXPENSE
+            }
+            val possibleDuplicate = automationRepo.isPossibleDuplicateForAi(
+                accountId = event.suggestedAccountId!!,
+                amountMinor = event.detectedAmountMinor!!,
+                direction = dir,
+                postedAtUtcMillis = event.postedAtUtcMillis,
+            )
+            if (!possibleDuplicate) {
+                val resolved = automationRepo.autoConfirmPendingEvent(
+                    eventId = event.id,
+                    accountId = event.suggestedAccountId,
+                    direction = dir,
+                    type = type,
+                    amountMinor = event.detectedAmountMinor,
+                    description = event.redactedSummary,
+                    categoryId = event.suggestedCategoryId,
+                    reference = event.reference,
+                    sourceType = "AUTO_NOTIFICATION",
+                )
+                if (resolved is com.personalfinance.repositories.PendingResolutionResult.Resolved) {
+                    AssistedNotificationManager.showAutoConfirmedNotification(
+                        context = applicationContext,
+                        event = resolved.event,
+                        transactionId = resolved.transactionId,
+                    )
+                    FinanceBridgePlugin.notifyTransactionsChanged()
+                    return
+                }
+            }
+        }
+
+        if (LocalAiConfig.isAiAnalysisReady(applicationContext)) {
+            LocalAiNotificationWorker.enqueue(applicationContext, event.id, rawText)
+            return
+        }
+
+        AssistedNotificationManager.showPendingEventNotification(applicationContext, event)
     }
 
     override fun onDestroy() {

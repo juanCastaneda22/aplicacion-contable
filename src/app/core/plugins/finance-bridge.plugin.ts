@@ -22,6 +22,7 @@ import {
   ImportBackupResult,
   ImportHistoryRecord,
   IntegrationStatus,
+  LocalAiStatus,
   MonthlyComparisonPoint,
   NotificationAccessStatus,
   ObfuscatedNotificationSample,
@@ -40,6 +41,7 @@ import {
   UpdateAccount,
   UpdateCategory,
   UpdateClassificationRule,
+  UpdateLocalAiSettingsInput,
   UpdateTransaction,
 } from '../models/finance.models';
 import { bankLabel, bogotaDateParts, taxYearBoundsUtc } from '../../shared/utils/format.utils';
@@ -62,6 +64,13 @@ export interface FinanceBridgePlugin {
   }): Promise<{ ok: boolean; count: number }>;
   getAppSecuritySettings(): Promise<AppSecuritySettings>;
   setAppLockSettings(input: { enabled: boolean; graceSeconds: number }): Promise<AppSecuritySettings>;
+  getLocalAiStatus(): Promise<LocalAiStatus>;
+  updateLocalAiSettings(input: UpdateLocalAiSettingsInput): Promise<LocalAiStatus>;
+  downloadLocalAiModel(options?: { wifiOnly?: boolean }): Promise<LocalAiStatus>;
+  cancelLocalAiDownload(): Promise<LocalAiStatus>;
+  importLocalAiModel(): Promise<LocalAiStatus>;
+  deleteLocalAiModel(): Promise<LocalAiStatus>;
+  analyzePendingWithLocalAi(options: { eventId: string }): Promise<{ ok: boolean; queued: boolean }>;
   recordCreditCardPayment(input: {
     fromAccountId: string;
     toCardAccountId: string;
@@ -212,6 +221,82 @@ export class FinanceBridgeWeb extends WebPlugin implements FinanceBridgePlugin {
   private appLockGraceSeconds = 60;
   private lastBackupAtUtcMillis: number | null = null;
   private lastBackupSchemaVersion: number | null = null;
+  private localAiStatus: LocalAiStatus = {
+    aiEnabled: false,
+    autoConfirmClearMovements: false,
+    confidenceThreshold: 0.85,
+    wifiOnlyDownload: true,
+    modelState: 'NOT_INSTALLED',
+    modelFileName: 'Qwen3-1.7B-Q4_K_M.gguf',
+    modelFileSizeBytes: 0,
+    approxSizeMb: 1060,
+    downloadProgress: 0,
+    hasSha256: false,
+    lastError: null,
+  };
+
+  async getLocalAiStatus(): Promise<LocalAiStatus> {
+    return { ...this.localAiStatus };
+  }
+
+  async updateLocalAiSettings(input: UpdateLocalAiSettingsInput): Promise<LocalAiStatus> {
+    this.localAiStatus = {
+      ...this.localAiStatus,
+      ...(input.aiEnabled !== undefined ? { aiEnabled: input.aiEnabled } : {}),
+      ...(input.autoConfirmClearMovements !== undefined
+        ? { autoConfirmClearMovements: input.autoConfirmClearMovements }
+        : {}),
+      ...(input.confidenceThreshold !== undefined
+        ? { confidenceThreshold: input.confidenceThreshold }
+        : {}),
+      ...(input.wifiOnlyDownload !== undefined
+        ? { wifiOnlyDownload: input.wifiOnlyDownload }
+        : {}),
+    };
+    return { ...this.localAiStatus };
+  }
+
+  async downloadLocalAiModel(): Promise<LocalAiStatus> {
+    this.localAiStatus = {
+      ...this.localAiStatus,
+      modelState: 'READY',
+      downloadProgress: 100,
+      modelFileSizeBytes: 1060 * 1024 * 1024,
+      hasSha256: true,
+      lastError: null,
+    };
+    return { ...this.localAiStatus };
+  }
+
+  async cancelLocalAiDownload(): Promise<LocalAiStatus> {
+    this.localAiStatus = {
+      ...this.localAiStatus,
+      modelState: 'NOT_INSTALLED',
+      downloadProgress: 0,
+    };
+    return { ...this.localAiStatus };
+  }
+
+  async importLocalAiModel(): Promise<LocalAiStatus> {
+    return { ...this.localAiStatus, cancelled: true };
+  }
+
+  async deleteLocalAiModel(): Promise<LocalAiStatus> {
+    this.localAiStatus = {
+      ...this.localAiStatus,
+      aiEnabled: false,
+      modelState: 'NOT_INSTALLED',
+      modelFileSizeBytes: 0,
+      downloadProgress: 0,
+      hasSha256: false,
+      lastError: null,
+    };
+    return { ...this.localAiStatus };
+  }
+
+  async analyzePendingWithLocalAi(_options: { eventId: string }): Promise<{ ok: boolean; queued: boolean }> {
+    return { ok: true, queued: false };
+  }
 
   async getNotificationAccessStatus(): Promise<NotificationAccessStatus> {
     return { granted: false, connected: false, postNotificationsGranted: false, isSimulated: true };

@@ -22,6 +22,7 @@ import {
   ImportBackupResult,
   ImportHistoryRecord,
   IntegrationStatus,
+  LocalAiStatus,
   NotificationAccessStatus,
   PendingNotificationEvent,
   ReconciliationPreview,
@@ -37,6 +38,7 @@ import {
   UpdateAccount,
   UpdateCategory,
   UpdateClassificationRule,
+  UpdateLocalAiSettingsInput,
   UpdateTransaction,
 } from '../models/finance.models';
 import { FinanceBridge, FinanceBridgePlugin } from '../plugins/finance-bridge.plugin';
@@ -151,6 +153,34 @@ export class FinanceBridgeService {
 
   async setAppLockSettings(input: { enabled: boolean; graceSeconds: number }): Promise<AppSecuritySettings> {
     return this.bridge.setAppLockSettings(input);
+  }
+
+  async getLocalAiStatus(): Promise<LocalAiStatus> {
+    return this.bridge.getLocalAiStatus();
+  }
+
+  async updateLocalAiSettings(input: UpdateLocalAiSettingsInput): Promise<LocalAiStatus> {
+    return this.bridge.updateLocalAiSettings(input);
+  }
+
+  async downloadLocalAiModel(wifiOnly?: boolean): Promise<LocalAiStatus> {
+    return this.bridge.downloadLocalAiModel(wifiOnly !== undefined ? { wifiOnly } : undefined);
+  }
+
+  async cancelLocalAiDownload(): Promise<LocalAiStatus> {
+    return this.bridge.cancelLocalAiDownload();
+  }
+
+  async importLocalAiModel(): Promise<LocalAiStatus> {
+    return this.bridge.importLocalAiModel();
+  }
+
+  async deleteLocalAiModel(): Promise<LocalAiStatus> {
+    return this.bridge.deleteLocalAiModel();
+  }
+
+  async analyzePendingWithLocalAi(eventId: string): Promise<{ ok: boolean; queued: boolean }> {
+    return this.bridge.analyzePendingWithLocalAi({ eventId });
   }
 
   async recordCreditCardPayment(input: {

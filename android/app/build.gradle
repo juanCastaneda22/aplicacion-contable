@@ -66,6 +66,13 @@ repositories {
     }
 }
 
+configurations.configureEach {
+    resolutionStrategy {
+        force "androidx.core:core:$androidxCoreVersion"
+        force "androidx.core:core-ktx:$androidxCoreVersion"
+    }
+}
+
 dependencies {
     implementation platform("org.jetbrains.kotlin:kotlin-bom:$kotlinVersion")
     androidTestImplementation platform("org.jetbrains.kotlin:kotlin-bom:$kotlinVersion")
@@ -80,6 +87,8 @@ dependencies {
     implementation "androidx.sqlite:sqlite-ktx:$sqliteKtxVersion"
     implementation "com.google.mlkit:text-recognition:16.0.1"
     implementation "androidx.biometric:biometric:1.1.0"
+    implementation "androidx.work:work-runtime-ktx:2.10.0"
+    implementation "io.github.ljcamargo:llamacpp-kotlin:0.2.0"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     testImplementation "org.jetbrains.kotlin:kotlin-test:$kotlinVersion"

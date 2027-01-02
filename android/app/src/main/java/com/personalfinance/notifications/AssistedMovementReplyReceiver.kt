@@ -25,14 +25,40 @@ class AssistedMovementReplyReceiver : BroadcastReceiver() {
         if (
             action != AssistedNotificationManager.ACTION_REGISTER_AMOUNT &&
             action != AssistedNotificationManager.ACTION_ACCEPT_EVENT &&
-            action != AssistedNotificationManager.ACTION_DISMISS_EVENT
+            action != AssistedNotificationManager.ACTION_DISMISS_EVENT &&
+            action != AssistedNotificationManager.ACTION_UNDO_AUTO_TRANSACTION
         ) {
+            return
+        }
+
+        val notificationId = intent.getIntExtra(AssistedNotificationManager.EXTRA_NOTIFICATION_ID, -1)
+        if (action == AssistedNotificationManager.ACTION_UNDO_AUTO_TRANSACTION) {
+            val transactionId = intent.getStringExtra(AssistedNotificationManager.EXTRA_TRANSACTION_ID)
+                ?.takeIf { it.isNotBlank() } ?: return
+            val pendingResult = goAsync()
+            val appContext = context.applicationContext
+            executor.execute {
+                try {
+                    val repo = AutomationRepository(FinanceDatabase.getInstance(appContext))
+                    val undone = repo.undoAutoConfirmedTransaction(transactionId)
+                    if (notificationId > 0) {
+                        AssistedNotificationManager.cancelNotification(appContext, notificationId)
+                    }
+                    if (undone) {
+                        FinanceBridgePlugin.notifyTransactionsChanged()
+                        Log.i(TAG, "auto-confirmed transaction undone")
+                    }
+                } catch (err: Exception) {
+                    Log.w(TAG, "undo error type=${err.javaClass.simpleName}")
+                } finally {
+                    pendingResult.finish()
+                }
+            }
             return
         }
 
         val eventId = intent.getStringExtra(AssistedNotificationManager.EXTRA_PENDING_EVENT_ID)
             ?.takeIf { it.isNotBlank() } ?: return
-        val notificationId = intent.getIntExtra(AssistedNotificationManager.EXTRA_NOTIFICATION_ID, -1)
         val rawReply = if (action == AssistedNotificationManager.ACTION_REGISTER_AMOUNT) {
             RemoteInput.getResultsFromIntent(intent)
                 ?.getCharSequence(AssistedNotificationManager.KEY_AMOUNT_INPUT)

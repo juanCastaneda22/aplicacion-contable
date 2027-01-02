@@ -33,11 +33,14 @@ import java.util.Locale
  */
 object AssistedNotificationManager {
     const val CHANNEL_ID = "personal_finance_assisted_movements"
+    const val AUTO_CONFIRM_CHANNEL_ID = "personal_finance_auto_confirmed_movements"
     const val KEY_AMOUNT_INPUT = "key_assisted_amount_cop"
     const val ACTION_REGISTER_AMOUNT = "com.personalfinance.action.REGISTER_ASSISTED_AMOUNT"
     const val ACTION_ACCEPT_EVENT = "com.personalfinance.action.ACCEPT_PENDING_EVENT"
     const val ACTION_DISMISS_EVENT = "com.personalfinance.action.DISMISS_PENDING_EVENT"
+    const val ACTION_UNDO_AUTO_TRANSACTION = "com.personalfinance.action.UNDO_AUTO_TRANSACTION"
     const val EXTRA_PENDING_EVENT_ID = "extra_pending_event_id"
+    const val EXTRA_TRANSACTION_ID = "extra_transaction_id"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
     fun hasPostNotificationsPermission(context: Context): Boolean {
@@ -236,6 +239,108 @@ object AssistedNotificationManager {
 
     fun cancelNotification(context: Context, notificationId: Int) {
         NotificationManagerCompat.from(context).cancel(notificationId)
+    }
+
+    /**
+     * Posts a discrete informational notification after a clear movement has been
+     * auto-confirmed into Room/SQLCipher. Includes a one-tap "Deshacer" action
+     * (protected by device unlock) so the user can revert any unwanted registration.
+     */
+    fun showAutoConfirmedNotification(
+        context: Context,
+        event: PendingNotificationEventView,
+        transactionId: String,
+    ): Boolean {
+        if (!hasPostNotificationsPermission(context)) return false
+        ensureAutoConfirmChannel(context)
+
+        val isOutflow = event.detectedDirection == "DEBIT"
+        val title = if (isOutflow) {
+            "Gasto registrado automáticamente"
+        } else {
+            "Ingreso registrado automáticamente"
+        }
+        val amountStr = event.detectedAmountMinor?.let { formatCopMinor(it) }.orEmpty()
+        val body = buildString {
+            append(event.bankName)
+            if (amountStr.isNotBlank()) append(" · ").append(amountStr)
+            if (event.redactedSummary.isNotBlank()) {
+                append('\n')
+                append(event.redactedSummary.take(80))
+            }
+        }
+
+        val publicNotification = NotificationCompat.Builder(context, AUTO_CONFIRM_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Personal Finance")
+            .setContentText("Se registró un movimiento automáticamente.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            event.notificationId + 10,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val undoIntent = Intent(context, AssistedMovementReplyReceiver::class.java).apply {
+            action = ACTION_UNDO_AUTO_TRANSACTION
+            putExtra(EXTRA_TRANSACTION_ID, transactionId)
+            putExtra(EXTRA_NOTIFICATION_ID, event.notificationId)
+        }
+        val undoPendingIntent = PendingIntent.getBroadcast(
+            context,
+            event.notificationId + 11,
+            undoIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(context, AUTO_CONFIRM_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body.lineSequence().firstOrNull().orEmpty())
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setContentIntent(openPendingIntent)
+            .setAutoCancel(true)
+            .addAction(
+                NotificationCompat.Action.Builder(
+                    android.R.drawable.ic_menu_revert,
+                    "Deshacer",
+                    undoPendingIntent,
+                )
+                    .setAuthenticationRequired(true)
+                    .build(),
+            )
+            .build()
+
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(event.notificationId, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun ensureAutoConfirmChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (manager.getNotificationChannel(AUTO_CONFIRM_CHANNEL_ID) != null) return
+
+        val channel = NotificationChannel(
+            AUTO_CONFIRM_CHANNEL_ID,
+            "Movimientos registrados automáticamente",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Notificaciones informativas con botón Deshacer cuando un movimiento claro se registra solo"
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+        }
+        manager.createNotificationChannel(channel)
     }
 
     private fun buildDismissAction(

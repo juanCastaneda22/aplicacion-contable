@@ -18,7 +18,14 @@ import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import com.personalfinance.ai.LocalAiConfig
+import com.personalfinance.ai.LocalAiNotificationWorker
+import com.personalfinance.ai.LocalAiSettings
+import com.personalfinance.ai.ModelDownloadManager
 import com.personalfinance.database.FinanceDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.personalfinance.domain.classification.RuleMatchType
 import com.personalfinance.importers.StatementFormat
 import com.personalfinance.integrations.BankParserRegistry
@@ -586,6 +593,120 @@ class FinanceBridgePlugin : Plugin() {
                 if (c.moveToFirst()) c.getString(0) else null
             }
         }.getOrNull()
+
+    @PluginMethod
+    fun getLocalAiStatus(call: PluginCall) {
+        call.resolve(buildLocalAiStatusJson(LocalAiConfig.load(context)))
+    }
+
+    @PluginMethod
+    fun updateLocalAiSettings(call: PluginCall) {
+        val aiEnabled = if (call.hasOption("aiEnabled")) call.getBoolean("aiEnabled") else null
+        val autoConfirm = if (call.hasOption("autoConfirmClearMovements")) {
+            call.getBoolean("autoConfirmClearMovements")
+        } else {
+            null
+        }
+        val confidence = if (call.hasOption("confidenceThreshold")) {
+            call.getDouble("confidenceThreshold")
+        } else {
+            null
+        }
+        val wifiOnly = if (call.hasOption("wifiOnlyDownload")) {
+            call.getBoolean("wifiOnlyDownload")
+        } else {
+            null
+        }
+        val updated = LocalAiConfig.updateUserSettings(
+            context = context,
+            aiEnabled = aiEnabled,
+            autoConfirmClearMovements = autoConfirm,
+            confidenceThreshold = confidence,
+            wifiOnlyDownload = wifiOnly,
+        )
+        call.resolve(buildLocalAiStatusJson(updated))
+    }
+
+    @PluginMethod
+    fun downloadLocalAiModel(call: PluginCall) {
+        val wifiOnly = call.getBoolean("wifiOnly") ?: LocalAiConfig.load(context).wifiOnlyDownload
+        ModelDownloadManager.enqueueDownload(context, wifiOnly = wifiOnly)
+        call.resolve(buildLocalAiStatusJson(LocalAiConfig.load(context)))
+    }
+
+    @PluginMethod
+    fun cancelLocalAiDownload(call: PluginCall) {
+        ModelDownloadManager.cancelDownload(context)
+        call.resolve(buildLocalAiStatusJson(LocalAiConfig.load(context)))
+    }
+
+    @PluginMethod
+    fun importLocalAiModel(call: PluginCall) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(call, intent, "handleImportLocalAiModelResult")
+    }
+
+    @ActivityCallback
+    private fun handleImportLocalAiModelResult(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val uri: Uri? = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+        if (uri == null) {
+            call.resolve(
+                buildLocalAiStatusJson(LocalAiConfig.load(context))
+                    .put("cancelled", true),
+            )
+            return
+        }
+        CoroutineScope(Dispatchers.IO).launch {
+            val updated = ModelDownloadManager.importFromUri(context, uri)
+            notifyTransactionsChanged()
+            call.resolve(buildLocalAiStatusJson(updated))
+        }
+    }
+
+    @PluginMethod
+    fun deleteLocalAiModel(call: PluginCall) {
+        CoroutineScope(Dispatchers.IO).launch {
+            val updated = ModelDownloadManager.deleteModel(context)
+            notifyTransactionsChanged()
+            call.resolve(buildLocalAiStatusJson(updated))
+        }
+    }
+
+    @PluginMethod
+    fun analyzePendingWithLocalAi(call: PluginCall) {
+        val eventId = call.getString("eventId")?.trim().orEmpty()
+        if (eventId.isEmpty()) {
+            call.reject("Missing eventId")
+            return
+        }
+        if (!LocalAiConfig.isAiAnalysisReady(context)) {
+            call.reject("El modelo de IA local no está listo o está desactivado.")
+            return
+        }
+        runDb(call) {
+            val entity = automation.getPendingEventRawEntity(eventId)
+                ?: throw IllegalArgumentException("Movimiento pendiente no encontrado.")
+            LocalAiNotificationWorker.enqueue(context, eventId, entity.redactedSummary)
+            JSObject().put("ok", true).put("queued", true)
+        }
+    }
+
+    private fun buildLocalAiStatusJson(settings: LocalAiSettings): JSObject = JSObject()
+        .put("aiEnabled", settings.aiEnabled)
+        .put("autoConfirmClearMovements", settings.autoConfirmClearMovements)
+        .put("confidenceThreshold", settings.confidenceThreshold)
+        .put("wifiOnlyDownload", settings.wifiOnlyDownload)
+        .put("modelState", settings.modelState.name)
+        .put("modelFileName", LocalAiSettings.DEFAULT_MODEL_FILE_NAME)
+        .put("modelFileSizeBytes", settings.modelFileSizeBytes)
+        .put("approxSizeMb", LocalAiSettings.APPROX_MODEL_SIZE_MB)
+        .put("downloadProgress", settings.downloadProgress)
+        .put("hasSha256", !settings.modelSha256.isNullOrBlank())
+        .put("lastError", settings.lastError)
 
     @PluginMethod
     fun getIntegrationStatus(call: PluginCall) {

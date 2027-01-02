@@ -123,4 +123,32 @@ describe('SettingsPage', () => {
     await component.onGraceSecondsChange(300);
     expect(setLockSpy).toHaveBeenCalledWith({ enabled: true, graceSeconds: 300 });
   });
+
+  it('manages local Qwen3-1.7B AI model download, toggles, and deletion', async () => {
+    const fixture = TestBed.createComponent(SettingsPage);
+    const component = fixture.componentInstance;
+    await component.ngOnInit();
+    fixture.detectChanges();
+
+    expect(component.localAiStatus()?.modelState).toBe('NOT_INSTALLED');
+    expect(component.localAiStatus()?.autoConfirmClearMovements).toBe(false);
+
+    await component.onDownloadLocalAiModel();
+    expect(component.localAiStatus()?.modelState).toBe('READY');
+
+    await component.onToggleLocalAiEnabled(true);
+    expect(component.localAiStatus()?.aiEnabled).toBe(true);
+
+    await component.onToggleAutoConfirmClear(true);
+    expect(component.localAiStatus()?.autoConfirmClearMovements).toBe(true);
+
+    await component.onDeleteLocalAiModel();
+    const deleteBtn = lastAlertButtons.find((b) => b.text === 'Eliminar');
+    expect(deleteBtn).toBeDefined();
+    deleteBtn?.handler?.();
+    await vi.waitFor(() => {
+      expect(component.localAiStatus()?.modelState).toBe('NOT_INSTALLED');
+      expect(component.localAiStatus()?.aiEnabled).toBe(false);
+    });
+  });
 });
